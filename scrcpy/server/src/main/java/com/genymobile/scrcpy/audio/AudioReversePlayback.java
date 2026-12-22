@@ -9,6 +9,7 @@ import android.annotation.TargetApi;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
+import android.media.AudioTimestamp;
 import android.media.AudioTrack;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
@@ -43,6 +44,13 @@ public final class AudioReversePlayback implements AsyncProcessor {
     private static final int PACKET_QUEUE_CAPACITY = 25;
     private static final long EOS_DEQUEUE_TIMEOUT_US = 10_000;
     private static final int EOS_MAX_DEQUEUE_RETRIES = 100;
+
+    private static final int PACKET_FRAMES = SAMPLE_RATE / 50; // the PC sends 20 ms packets
+    private static final int PCM_FRAME_SIZE = CHANNELS * AudioConfig.BYTES_PER_SAMPLE;
+    private static final long DECODE_TIMEOUT_US = 10_000;
+    // The AudioTrack buffer absorbs the network jitter: grow it on underrun, shrink it back once the network is stable
+    private static final int MIN_BUFFER_FRAMES = 3 * PACKET_FRAMES;
+    private static final long BUFFER_SHRINK_DELAY_MS = 5 * 60_000;
 
     private static final AtomicBoolean playbackActive = new AtomicBoolean(false);
 
@@ -270,28 +278,20 @@ public final class AudioReversePlayback implements AsyncProcessor {
             decoderStarted = true;
 
             MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
-            long initStartMs = System.currentTimeMillis();
-            for (int i = 0; i < 10; i++) {
-                int outId = decoder.dequeueOutputBuffer(bufferInfo, 50000);
-                if (outId == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    Ln.i("Speaker: decoder ready in " + (System.currentTimeMillis() - initStartMs) + "ms (format change)");
-                    break;
-                } else if (outId >= 0) {
-                    decoder.releaseOutputBuffer(outId, false);
-                    Ln.i("Speaker: decoder ready in " + (System.currentTimeMillis() - initStartMs) + "ms (first output)");
-                    break;
-                }
-            }
-
             int minBufferSize = AudioTrack.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, ENCODING);
-            int pcmFrameSize = CHANNELS * AudioConfig.BYTES_PER_SAMPLE;
-            int bufferSize = ((minBufferSize * 2 + pcmFrameSize - 1) / pcmFrameSize) * pcmFrameSize;
-            int playbackStartThreshold = bufferSize / 2;
+            int bufferSize = ((minBufferSize * 2 + PCM_FRAME_SIZE - 1) / PCM_FRAME_SIZE) * PCM_FRAME_SIZE;
             audioTrack = createAudioTrack(bufferSize);
             if (audioTrack.getState() != AudioTrack.STATE_INITIALIZED) {
                 Ln.e("Speaker: AudioTrack initialization failed, state=" + audioTrack.getState());
                 return;
             }
+
+            int bufferFrames = setBufferSizeInFrames(audioTrack, MIN_BUFFER_FRAMES);
+            int playbackStartThreshold = bufferFrames * PCM_FRAME_SIZE;
+            StandingQueue standingQueue = new StandingQueue();
+            int lastUnderruns = 0;
+            long lastBufferChangeTime = System.currentTimeMillis();
+            long trimmedPackets = 0;
 
             long inputFed = 0;
             PcmWriter pcmWriter = new PcmWriter(audioTrack, playbackStartThreshold);
@@ -324,7 +324,9 @@ public final class AudioReversePlayback implements AsyncProcessor {
                             + " bufFrames=" + bufferSizeFrames + "/" + bufferCapacityFrames
                             + " underruns=" + underruns + " initState=" + audioTrack.getState()
                             + " playState=" + audioTrack.getPlayState()
-                            + " headFrames=" + audioTrack.getPlaybackHeadPosition() + " route=" + route);
+                            + " headFrames=" + audioTrack.getPlaybackHeadPosition() + " route=" + route
+                            + " trimmed=" + trimmedPackets
+                            + " latencyMs=" + getLatencyMs(audioTrack, pcmWriter.bytesWritten / PCM_FRAME_SIZE));
                     lastLogTime = now;
                 }
 
@@ -343,11 +345,29 @@ public final class AudioReversePlayback implements AsyncProcessor {
                                 drainDecoderEos(decoder, bufferInfo, pcmWriter);
                             }
                             if (!stopped && !pcmWriter.playbackStarted && pcmWriter.prefilledBytes > 0) {
-                                playPrefilledPcm(audioTrack, pcmWriter.prefilledBytes, pcmFrameSize);
+                                playPrefilledPcm(audioTrack, pcmWriter.prefilledBytes, PCM_FRAME_SIZE);
                             }
                             return;
                         }
                         continue;
+                    }
+                    int excess = standingQueue.update(packetQueue.size());
+                    pcmWriter.packetsToSkip += excess;
+                    trimmedPackets += excess;
+
+                    // A single stall increases the underrun count many times: only check it once packets are received again
+                    int underruns = getUnderrunCount(audioTrack);
+                    if (underruns != lastUnderruns) {
+                        lastUnderruns = underruns;
+                        lastBufferChangeTime = now;
+                        bufferFrames = setBufferSizeInFrames(audioTrack, bufferFrames + PACKET_FRAMES);
+                        if (packetQueue.isEmpty()) {
+                            // Without a cushion, the track would underrun again on the next late packet
+                            pcmWriter.writePcm(new byte[PACKET_FRAMES * PCM_FRAME_SIZE]);
+                        }
+                    } else if (bufferFrames > MIN_BUFFER_FRAMES && now - lastBufferChangeTime >= BUFFER_SHRINK_DELAY_MS) {
+                        lastBufferChangeTime = now;
+                        bufferFrames = setBufferSizeInFrames(audioTrack, bufferFrames - PACKET_FRAMES);
                     }
                 }
 
@@ -367,14 +387,17 @@ public final class AudioReversePlayback implements AsyncProcessor {
                 inputFed++;
                 pendingPacket = null;
 
+                // Wait for the packet just queued, otherwise it would only be played when the next one arrives
+                long outputTimeoutUs = DECODE_TIMEOUT_US;
                 while (true) {
-                    int outputBufferId = decoder.dequeueOutputBuffer(bufferInfo, 0);
-                    if (outputBufferId < 0) {
-                        break;
-                    }
+                    int outputBufferId = decoder.dequeueOutputBuffer(bufferInfo, outputTimeoutUs);
                     if (outputBufferId == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                         continue;
                     }
+                    if (outputBufferId < 0) {
+                        break;
+                    }
+                    outputTimeoutUs = 0;
 
                     try {
                         pcmWriter.write(decoder.getOutputBuffer(outputBufferId), bufferInfo);
@@ -469,6 +492,48 @@ public final class AudioReversePlayback implements AsyncProcessor {
                 + " headFrames=" + audioTrack.getPlaybackHeadPosition());
     }
 
+    /**
+     * Detects packets which stay in the queue permanently.
+     *
+     * <p>Packets are played as fast as they are received, so a backlog (caused by a network stall for example) would never be
+     * absorbed, and would delay the audio until the stream is restarted.
+     */
+    static final class StandingQueue {
+        static final int WINDOW_PACKETS = 50; // 1 second
+
+        private int count;
+        private int min = Integer.MAX_VALUE;
+
+        /**
+         * @param size the number of packets waiting after the current one
+         * @return the number of packets to skip
+         */
+        int update(int size) {
+            min = Math.min(min, size);
+            if (++count < WINDOW_PACKETS) {
+                return 0;
+            }
+            int excess = min;
+            count = 0;
+            min = Integer.MAX_VALUE;
+            return excess;
+        }
+    }
+
+    /**
+     * Fade from {@code from} to {@code to} (16-bit little-endian stereo), and store the result in {@code to}.
+     */
+    static void crossfade(byte[] from, byte[] to) {
+        int frames = Math.min(from.length, to.length) / PCM_FRAME_SIZE;
+        ByteBuffer src = ByteBuffer.wrap(from).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer dst = ByteBuffer.wrap(to).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < frames * CHANNELS; ++i) {
+            int frame = i / CHANNELS;
+            int offset = i * AudioConfig.BYTES_PER_SAMPLE;
+            dst.putShort(offset, (short) ((src.getShort(offset) * (frames - frame) + dst.getShort(offset) * frame) / frames));
+        }
+    }
+
     private static final class PcmWriter {
         private final AudioTrack audioTrack;
         private final int playbackStartThreshold;
@@ -483,6 +548,8 @@ public final class AudioReversePlayback implements AsyncProcessor {
         private int lastWriteSize;
         private long prefilledBytes;
         private boolean playbackStarted;
+        private int packetsToSkip;
+        private byte[] firstSkipped;
 
         PcmWriter(AudioTrack audioTrack, int playbackStartThreshold) {
             this.audioTrack = audioTrack;
@@ -499,6 +566,23 @@ public final class AudioReversePlayback implements AsyncProcessor {
             byte[] pcmData = new byte[bufferInfo.size];
             outputBuffer.position(bufferInfo.offset);
             outputBuffer.get(pcmData, 0, bufferInfo.size);
+
+            if (packetsToSkip > 0) {
+                packetsToSkip--;
+                if (firstSkipped == null) {
+                    firstSkipped = pcmData;
+                }
+                return;
+            }
+            if (firstSkipped != null) {
+                // Avoid an audible click where the packets were removed
+                crossfade(firstSkipped, pcmData);
+                firstSkipped = null;
+            }
+            writePcm(pcmData);
+        }
+
+        void writePcm(byte[] pcmData) throws IOException {
             int writeOffset = 0;
             while (writeOffset < pcmData.length) {
                 int writeSize = pcmData.length - writeOffset;
@@ -634,6 +718,24 @@ public final class AudioReversePlayback implements AsyncProcessor {
     @TargetApi(AndroidVersions.API_24_ANDROID_7_0)
     private static int getBufferCapacityInFrames(AudioTrack audioTrack) {
         return audioTrack.getBufferCapacityInFrames();
+    }
+
+    @TargetApi(AndroidVersions.API_24_ANDROID_7_0)
+    private static int setBufferSizeInFrames(AudioTrack audioTrack, int frames) {
+        int result = audioTrack.setBufferSizeInFrames(frames);
+        return result > 0 ? result : audioTrack.getBufferSizeInFrames();
+    }
+
+    /**
+     * Return the delay before a sample written now is heard, or -1 if unknown.
+     */
+    private static long getLatencyMs(AudioTrack audioTrack, long writtenFrames) {
+        AudioTimestamp timestamp = new AudioTimestamp();
+        if (!audioTrack.getTimestamp(timestamp)) {
+            return -1;
+        }
+        long elapsedFrames = (System.nanoTime() - timestamp.nanoTime) * SAMPLE_RATE / 1_000_000_000L;
+        return (writtenFrames - timestamp.framePosition - elapsedFrames) * 1000 / SAMPLE_RATE;
     }
 
     @TargetApi(AndroidVersions.API_24_ANDROID_7_0)

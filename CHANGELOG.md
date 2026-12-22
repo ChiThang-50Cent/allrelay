@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-23 — v0.2.22
+
+### Fixed
+- PC audio on the phone speaker is no longer delayed by most of a second. A delay added by a network stall is now removed within a few seconds instead of staying until the speaker is restarted.
+
+### Packaging
+- Debian and Android versions advanced to `0.2.22` with Android `versionCode` 7.
+
 ## 2026-12-22 — v0.2.21
 
 ### Fixed
