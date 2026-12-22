@@ -1113,12 +1113,13 @@ func runSpeakerCapture(ctx context.Context, w io.Writer, onMetrics func(fps, bit
 				"slow_loop", slowLoopCount,
 				"dropped", dropped,
 				"iters", loopCount)
-			// Only warn when the capture loop genuinely fell behind realtime
-			// (backlog > 0): that is the condition the drop-oldest queue cannot
-			// fully absorb and which could still affect latency. TCP send stalls
+			// Only warn when the capture loop fell behind realtime by at least one
+			// frame: an iteration lasts about frameMs, so it often exceeds it by
+			// 1 or 2 ms. The drop-oldest queue cannot fully absorb such a backlog,
+			// which could still affect latency. TCP send stalls
 			// that the queue already absorbed via drops are expected behavior
 			// and only warrant a heavy-stall notice at sendStallNoticeThreshold.
-			if backlogMs > 0 {
+			if backlogMs >= frameMs {
 				slog.Warn("Speaker: capture loop fell behind realtime",
 					"loop_max_ms", loopMaxMs.Milliseconds(),
 					"backlog_ms", backlogMs,

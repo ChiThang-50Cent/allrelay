@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit
 object RootDaemonManager {
     private const val SERVER_ASSET_NAME = "allrelay.jar"
     private const val ROOT_LOG_PATH = "/data/local/tmp/allrelay-unified.log"
+    private const val DAEMON_JAR_PATH = "/data/local/tmp/allrelay.jar"
     private const val PROCESS_PATTERN = "com.genymobile.scrcpy.Server"
     private const val CAMERA_SAFE_SIZE = "640x480"
     private const val CAMERA_SAFE_FPS = 15
@@ -407,10 +408,14 @@ fi
 
 rm -f '$ROOT_LOG_PATH'
 
+# The daemon drops root, and its clean up process must still be able to read the jar
+cp '$jarPath' '$DAEMON_JAR_PATH'
+chmod 644 '$DAEMON_JAR_PATH'
+
 # Start daemon
 # power_on=false: do not wake the phone just because the control channel connects
 # keep_active=true: match scrcpy keep-active semantics while screen remote mode is enabled
-CLASSPATH=$jarPath exec app_process / com.genymobile.scrcpy.Server \
+CLASSPATH=$DAEMON_JAR_PATH exec app_process / com.genymobile.scrcpy.Server \
   4.0 \
   log_level=info \
   video=${config.screen} \

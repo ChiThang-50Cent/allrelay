@@ -77,6 +77,8 @@ type WebServer struct {
 	listener         net.Listener
 	adbMonitorCancel context.CancelFunc
 	adbMonitorID     uint64
+	// Serializes ADB connections and disconnections. Taken before mu.
+	adbCommandMu sync.Mutex
 }
 
 // NewWebServer creates a new web server instance

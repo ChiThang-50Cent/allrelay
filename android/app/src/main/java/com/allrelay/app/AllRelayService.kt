@@ -219,12 +219,14 @@ class AllRelayService : Service() {
         }
     }
 
-    private fun updateAdbStatus(status: RootDaemonManager.WirelessAdbStatus) {
+    // leaseExpired tells the PC that it may enable ADB again, unlike when the user turned it off.
+    private fun updateAdbStatus(status: RootDaemonManager.WirelessAdbStatus, leaseExpired: Boolean = false) {
         synchronized(adbLock) {
             adbStatus = status
             getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(PREF_ADB_ENABLED, status.enabled)
+                .putBoolean(PREF_ADB_LEASE_EXPIRED, leaseExpired)
                 .putInt(PREF_ADB_PORT, status.port ?: RootDaemonManager.ADB_TCP_DEFAULT_PORT)
                 .apply()
         }
@@ -241,8 +243,12 @@ class AllRelayService : Service() {
                 .put("port", status.port)
                 .put("message", status.message)
                 .put("autoDisableAtMs", autoDisableAtMs)
+                .put("leaseExpired", isAdbLeaseExpired())
         }
     }
+
+    private fun isAdbLeaseExpired(): Boolean =
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(PREF_ADB_LEASE_EXPIRED, false)
 
     private fun scheduleAutoDisable(timeoutSeconds: Int) {
         synchronized(adbLock) {
@@ -274,7 +280,7 @@ class AllRelayService : Service() {
         autoDisableFuture = scheduler.schedule({
             synchronized(adbLock) {
                 if (autoDisableAtMs == disableAt) {
-                    disableWirelessAdbAndClearLease()
+                    disableWirelessAdbAndClearLease(leaseExpired = true)
                 }
             }
         }, delayMs, TimeUnit.MILLISECONDS)
@@ -289,12 +295,12 @@ class AllRelayService : Service() {
         }
     }
 
-    private fun disableWirelessAdbAndClearLease(): RootDaemonManager.WirelessAdbStatus {
+    private fun disableWirelessAdbAndClearLease(leaseExpired: Boolean = false): RootDaemonManager.WirelessAdbStatus {
         synchronized(adbLock) {
             autoDisableFuture?.cancel(false)
             autoDisableFuture = null
             val status = RootDaemonManager.disableWirelessAdb()
-            updateAdbStatus(status)
+            updateAdbStatus(status, leaseExpired)
             clearAdbTimer()
             return status
         }
@@ -313,7 +319,7 @@ class AllRelayService : Service() {
             null
         }
         when (adbLeaseRestoreAction(disableAt, System.currentTimeMillis(), storedEnabled)) {
-            AdbLeaseRestoreAction.DISABLE -> disableWirelessAdbAndClearLease()
+            AdbLeaseRestoreAction.DISABLE -> disableWirelessAdbAndClearLease(leaseExpired = true)
 
             AdbLeaseRestoreAction.CLEAR -> clearAdbTimer()
 
@@ -361,7 +367,8 @@ class AllRelayService : Service() {
             message = intent.getStringExtra(EXTRA_ADB_MESSAGE).orEmpty(),
         )
         synchronized(adbLock) {
-            updateAdbStatus(status)
+            // The activity also syncs the unchanged status when it is opened.
+            updateAdbStatus(status, leaseExpired = !status.enabled && isAdbLeaseExpired())
             if (status.enabled) {
                 if (autoDisableAtMs <= System.currentTimeMillis()) {
                     scheduleAutoDisableLocked(DEFAULT_ADB_TIMEOUT_SECONDS)
@@ -447,6 +454,7 @@ class AllRelayService : Service() {
         private const val PREF_ADB_DISABLE_AT_MS = "adb_disable_at_ms"
         private const val PREF_ADB_ENABLED = "adb_enabled"
         private const val PREF_ADB_PORT = "adb_port"
+        private const val PREF_ADB_LEASE_EXPIRED = "adb_lease_expired"
         private const val ACTION_SYNC_ADB_STATUS = "com.allrelay.app.SYNC_ADB_STATUS"
         private const val EXTRA_ADB_ENABLED = "adbEnabled"
         private const val EXTRA_ADB_LISTENING = "adbListening"

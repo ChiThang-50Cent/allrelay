@@ -34,7 +34,6 @@ public class AudioDirectCapture implements AudioCapture {
     private static final Object audioModeLock = new Object();
     private static int audioModeRefCount;
     private static Integer previousAudioMode;
-    private static Boolean previousSpeakerphoneOn;
 
     private final int requestedAudioSource;
     private final boolean enableVoiceProcessing;
@@ -161,17 +160,27 @@ public class AudioDirectCapture implements AudioCapture {
         }
     }
 
-    private AudioManager getAudioManager() {
-        Context baseContext = FakeContext.get().getBaseContext();
-        if (baseContext == null) {
-            return null;
+    // The system associates the audio mode and speaker requests to the instance, so the same one must release them.
+    private static AudioManager audioManagerInstance;
+
+    private static AudioManager getAudioManager() {
+        synchronized (audioModeLock) {
+            if (audioManagerInstance == null) {
+                audioManagerInstance = createAudioManager();
+            }
+            return audioManagerInstance;
         }
+    }
+
+    private static AudioManager createAudioManager() {
+        // Not its base context: AudioManager would use the application context of the latter, which is not usable
+        Context context = FakeContext.get();
         try {
             java.lang.reflect.Constructor<AudioManager> ctor = AudioManager.class.getDeclaredConstructor(Context.class);
             ctor.setAccessible(true);
-            return ctor.newInstance(baseContext);
+            return ctor.newInstance(context);
         } catch (Exception e) {
-            Object service = baseContext.getSystemService(Context.AUDIO_SERVICE);
+            Object service = context.getSystemService(Context.AUDIO_SERVICE);
             if (service instanceof AudioManager) {
                 return (AudioManager) service;
             }
@@ -193,7 +202,6 @@ public class AudioDirectCapture implements AudioCapture {
         synchronized (audioModeLock) {
             if (audioModeRefCount == 0) {
                 previousAudioMode = audioManager.getMode();
-                previousSpeakerphoneOn = audioManager.isSpeakerphoneOn();
                 try {
                     audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
                     audioManager.setSpeakerphoneOn(true);
@@ -224,9 +232,8 @@ public class AudioDirectCapture implements AudioCapture {
             audioModeRefCount--;
             if (audioModeRefCount == 0) {
                 try {
-                    if (previousSpeakerphoneOn != null) {
-                        audioManager.setSpeakerphoneOn(previousSpeakerphoneOn);
-                    }
+                    // Drop our own request. Restoring the previous state could keep requesting the speaker, including for phone calls.
+                    audioManager.setSpeakerphoneOn(false);
                     if (previousAudioMode != null) {
                         audioManager.setMode(previousAudioMode);
                     }
@@ -236,7 +243,6 @@ public class AudioDirectCapture implements AudioCapture {
                     Ln.w("Mic communication mode restore failed: " + e.getMessage());
                 } finally {
                     previousAudioMode = null;
-                    previousSpeakerphoneOn = null;
                 }
             }
         }

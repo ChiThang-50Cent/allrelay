@@ -1,6 +1,16 @@
 package web
 
-import "testing"
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
 
 func TestParseADBDeviceState(t *testing.T) {
 	output := "List of devices attached\n192.168.1.24:5555\tunauthorized\n[fd00::24]:5555\tdevice product:phone\n"
@@ -84,5 +94,73 @@ func TestBuildADBStatusPreservesCachedLease(t *testing.T) {
 	}
 	if status.Port != 5555 || status.Message != "ADB TCP listening on port 5555" {
 		t.Fatalf("cached protocol fields = %+v", status)
+	}
+}
+
+// fakeADB puts an adb command in PATH whose only device state is stored in the
+// returned file, and serves the phone ADB API on a loopback address.
+func fakeADB(t *testing.T, phone *phoneADBStatus) (ws *WebServer, stateFile string) {
+	t.Helper()
+	const phoneIP = "127.0.0.9"
+	dir := t.TempDir()
+	stateFile = filepath.Join(dir, "state")
+	script := `#!/bin/sh
+case "$1" in
+connect) echo device > "` + stateFile + `" ;;
+disconnect) echo disconnected > "` + stateFile + `" ;;
+devices) printf '` + phoneIP + `:5555\t%s\n' "$(cat "` + stateFile + `")" ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "adb"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+
+	listener, err := net.Listen("tcp", net.JoinHostPort(phoneIP, strconv.Itoa(phoneControlPort)))
+	if err != nil {
+		t.Skipf("phone API port unavailable: %v", err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/adb/enable" {
+			phone.Enabled, phone.Listening, phone.LeaseExpired = true, true, false
+		}
+		json.NewEncoder(w).Encode(phone)
+	})}
+	go server.Serve(listener)
+	t.Cleanup(func() { server.Close() })
+
+	return &WebServer{
+		adbMonitorCancel: func() {},
+		adbMonitorID:     1,
+		currentConn:      &ConnectionStatus{Phone: &PhoneDevice{IP: phoneIP}},
+	}, stateFile
+}
+
+func TestADBMonitorReconnectsLostConnection(t *testing.T) {
+	tests := []struct {
+		name          string
+		phone         phoneADBStatus
+		hostState     string
+		wantKeepGoing bool
+		wantState     string
+	}{
+		{"offline", phoneADBStatus{OK: true, Enabled: true, Listening: true}, "offline", true, "device"},
+		{"lease expired", phoneADBStatus{OK: true, LeaseExpired: true}, "offline", true, "device"},
+		{"turned off on the phone", phoneADBStatus{OK: true}, "offline", false, "offline"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ws, stateFile := fakeADB(t, &tt.phone)
+			if err := os.WriteFile(stateFile, []byte(tt.hostState), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got := ws.refreshADBLease(context.Background(), 1); got != tt.wantKeepGoing {
+				t.Fatalf("keep going = %t, want %t", got, tt.wantKeepGoing)
+			}
+			state, _ := os.ReadFile(stateFile)
+			if got := strings.TrimSpace(string(state)); got != tt.wantState {
+				t.Fatalf("adb state = %q, want %q", got, tt.wantState)
+			}
+		})
 	}
 }

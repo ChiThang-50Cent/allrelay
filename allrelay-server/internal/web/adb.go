@@ -35,6 +35,9 @@ type ADBStatus struct {
 	HostState       string `json:"hostState,omitempty"`
 	AutoDisableAtMs int64  `json:"autoDisableAtMs,omitempty"`
 	Message         string `json:"message,omitempty"`
+
+	// ADB was disabled because no PC renewed it, not by the user.
+	leaseExpired bool
 }
 
 type phoneADBStatus struct {
@@ -46,6 +49,7 @@ type phoneADBStatus struct {
 	Port            int    `json:"port"`
 	Message         string `json:"message"`
 	AutoDisableAtMs int64  `json:"autoDisableAtMs"`
+	LeaseExpired    bool   `json:"leaseExpired"`
 }
 
 func (ws *WebServer) handleADBConnect(w http.ResponseWriter, r *http.Request) {
@@ -54,6 +58,8 @@ func (ws *WebServer) handleADBConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ws.adbCommandMu.Lock()
+	defer ws.adbCommandMu.Unlock()
 	status, err := ws.connectADB()
 	ws.setADBStatus(status)
 	if err != nil {
@@ -70,7 +76,10 @@ func (ws *WebServer) handleADBDisconnect(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// Stop the monitor first, so that it does not reconnect.
 	ws.stopADBMonitor()
+	ws.adbCommandMu.Lock()
+	defer ws.adbCommandMu.Unlock()
 	status, err := ws.disconnectADB()
 	ws.setADBStatus(status)
 	if err != nil {
@@ -85,12 +94,12 @@ func (ws *WebServer) handleADBStatus(w http.ResponseWriter, r *http.Request) {
 	ws.setADBStatus(status)
 	if shouldHeartbeatADB(status) {
 		ws.startADBMonitor()
-	} else {
-		ws.stopADBMonitor()
 	}
 	ws.writeADBResponse(w, status, nil)
 }
 
+// startADBMonitor keeps wireless ADB connected until it is disconnected from the
+// dashboard, turned off on the phone, or the phone changes.
 func (ws *WebServer) startADBMonitor() {
 	ws.mu.Lock()
 	if ws.adbMonitorCancel != nil {
@@ -167,6 +176,8 @@ func shouldHeartbeatADB(status ADBStatus) bool {
 	return status.HostState == "device" && status.PhoneEnabled
 }
 
+// refreshADBLease renews the lease, or reconnects ADB if it was lost. It returns
+// false when the monitor must stop.
 func (ws *WebServer) refreshADBLease(ctx context.Context, monitorID uint64) bool {
 	status := ws.queryADBStatus()
 	if !ws.adbMonitorOwnsPhone(monitorID, status.IP) {
@@ -191,7 +202,40 @@ func (ws *WebServer) refreshADBLease(ctx context.Context, monitorID uint64) bool
 	if !ws.setADBStatusForMonitor(monitorID, status.IP, status) {
 		return false
 	}
-	return shouldHeartbeatADB(status)
+	if shouldHeartbeatADB(status) || !status.PhoneReachable {
+		// If the phone is unreachable, try again later.
+		return true
+	}
+	if !status.PhoneEnabled && !status.leaseExpired {
+		slog.Info("ADB was turned off on the phone, not reconnecting", "ip", status.IP)
+		return false
+	}
+
+	ws.adbCommandMu.Lock()
+	defer ws.adbCommandMu.Unlock()
+	if !ws.adbMonitorOwnsPhone(monitorID, status.IP) {
+		return false
+	}
+	slog.Info("ADB connection lost, reconnecting", "ip", status.IP, "host_state", status.HostState)
+	status, err := ws.reconnectADB(status)
+	if err != nil {
+		slog.Warn("ADB reconnection failed", "ip", status.IP, "error", err)
+	}
+	return ws.setADBStatusForMonitor(monitorID, status.IP, status)
+}
+
+func (ws *WebServer) reconnectADB(status ADBStatus) (ADBStatus, error) {
+	target := net.JoinHostPort(status.IP, strconv.Itoa(adbDashboardPort))
+	// adb keeps a lost device as "offline" until it is disconnected.
+	_, _ = ws.runADBCommand("disconnect", target)
+	if status.PhoneEnabled {
+		_, _ = ws.runADBCommand("connect", target)
+		if current := ws.queryADBStatus(); shouldHeartbeatADB(current) {
+			return current, nil
+		}
+	}
+	// This restarts the ADB daemon of the phone.
+	return ws.connectADB()
 }
 
 func (ws *WebServer) connectADB() (ADBStatus, error) {
@@ -374,6 +418,7 @@ func (ws *WebServer) buildADBStatus(phoneIP string, phoneStatus phoneADBStatus) 
 		PhoneListening:  phoneStatus.Listening,
 		AutoDisableAtMs: phoneStatus.AutoDisableAtMs,
 		Message:         phoneStatus.Message,
+		leaseExpired:    phoneStatus.LeaseExpired,
 	}
 	if phoneStatus.Port > 0 {
 		status.Port = phoneStatus.Port

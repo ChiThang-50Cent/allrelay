@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-22 — v0.2.21
+
+### Fixed
+- The phone display is turned back on if the daemon is killed while it was off.
+- Using the phone microphone together with the phone speaker enables the communication audio mode again.
+- Wireless ADB reconnects by itself after a connection loss or an expired lease. It stays off when it is disconnected from the dashboard or turned off on the phone.
+- Updating the Android app no longer requires opening it again before the dashboard can control wireless ADB.
+- The speaker no longer logs a warning every second for delays of 1 or 2 ms.
+
+### Packaging
+- Debian and Android versions advanced to `0.2.21` with Android `versionCode` 6.
+
 ## 2026-12-22 — v0.2.20
 
 ### Added
