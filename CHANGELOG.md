@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-23 — v0.2.24
+
+### Fixed
+- Text typed with an input method appears on the phone at each key, instead of only when the word is finished with a space.
+- Tapping the phone in the middle of a word no longer types this word again.
+
+### Packaging
+- Debian and Android versions advanced to `0.2.24` with Android `versionCode` 9.
+
 ## 2026-12-23 — v0.2.23
 
 ### Added

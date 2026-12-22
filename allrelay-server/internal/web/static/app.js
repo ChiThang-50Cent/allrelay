@@ -1110,6 +1110,7 @@ const screenPointersDown = new Map();
 let screenInputEl = null;
 // Text of screenInputEl already sent to the phone
 let screenInputText = '';
+let screenInputComposing = false;
 // Android keycode of each key pressed on the phone, by browser key code
 const phoneKeysDown = new Map();
 const modifierKeysDown = new Set();
@@ -1169,11 +1170,13 @@ function initScreenViewer() {
 
     document.addEventListener('keydown', handleScreenKeyDown);
     document.addEventListener('keyup', handleScreenKeyUp);
-    screenInputEl.addEventListener('input', (e) => {
-        // Wait for the end of the composition to send its result.
-        if (!e.isComposing) sendScreenInputChanges();
+    // Also during a composition, to display the word being typed on the phone.
+    screenInputEl.addEventListener('input', sendScreenInputChanges);
+    screenInputEl.addEventListener('compositionstart', () => { screenInputComposing = true; });
+    screenInputEl.addEventListener('compositionend', () => {
+        screenInputComposing = false;
+        sendScreenInputChanges();
     });
-    screenInputEl.addEventListener('compositionend', sendScreenInputChanges);
 }
 
 function sendTouch(action, pointerId, position) {
@@ -1220,6 +1223,11 @@ function focusScreenInput() {
 
 // Forget the typed text: it is only kept so that input methods can edit it.
 function resetScreenInput() {
+    if (screenInputComposing) {
+        // Otherwise, the input method would insert the word being typed again.
+        screenInputEl.blur();
+        screenInputEl.focus({ preventScroll: true });
+    }
     if (screenInputEl) screenInputEl.value = '';
     screenInputText = '';
 }
@@ -1246,7 +1254,7 @@ function sendScreenInputChanges() {
         sendText(added);
     }
     screenInputText = text;
-    if (after.length > SCREEN_INPUT_MAX_LENGTH && /\s$/.test(text)) {
+    if (!screenInputComposing && after.length > SCREEN_INPUT_MAX_LENGTH && /\s$/.test(text)) {
         resetScreenInput();
     }
 }
