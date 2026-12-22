@@ -10,7 +10,7 @@
 - Holding Shift with the arrow keys selects text right after typing a word.
 
 ### Packaging
-- Debian and Android versions advanced to `0.2.25` with Android `versionCode` 10. Both packages must be updated together.
+- Debian and Android versions advanced to `0.2.25` with Android `versionCode` 10.
 
 ## 2026-12-23 — v0.2.24
 

@@ -363,7 +363,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
                     return true;
                 case ControlMessage.TYPE_INJECT_TEXT:
                     if (supportsInputEvents) {
-                        injectText(msg.getText());
+                        editText(0, msg.getText());
                     }
                     return true;
                 case ControlMessage.TYPE_EDIT_TEXT:
