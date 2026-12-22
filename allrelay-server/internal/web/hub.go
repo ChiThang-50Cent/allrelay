@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -83,11 +84,18 @@ type Client struct {
 	remoteAddr string
 	userAgent  string
 	send       chan []byte // text messages (JSON status, events)
-	sendBin    chan []byte // binary messages (H.264 NAL units for screen)
-	writeMu    sync.Mutex  // serializes concurrent WriteMessage calls
-	wg         sync.WaitGroup
-	closeOnce  sync.Once
-	closed     chan struct{}
+	// Ordered screen messages: session metadata and H.264 access units.
+	// Producers hold hub.mu, so a capacity check followed by sends is atomic.
+	sendScreen chan screenMessage
+	// viewer is set once the client asks for the screen; guarded by hub.mu.
+	viewer bool
+	// needKey means a frame was not delivered, so the next ones cannot be
+	// decoded until a key frame restarts the stream for this client.
+	needKey   atomic.Bool
+	writeMu   sync.Mutex // serializes concurrent WriteMessage calls
+	wg        sync.WaitGroup
+	closeOnce sync.Once
+	closed    chan struct{}
 }
 
 func (c *Client) teardown() {
@@ -115,20 +123,20 @@ func (c *Client) enqueueText(data []byte) bool {
 	}
 }
 
-func (c *Client) enqueueBin(data []byte) bool {
+// enqueueScreen queues all the messages or none. The caller holds hub.mu.
+func (c *Client) enqueueScreen(messages ...screenMessage) bool {
 	select {
 	case <-c.closed:
 		return false
 	default:
 	}
-
-	select {
-	case c.sendBin <- data:
-		return true
-	default:
-		// Screen frames are best-effort; buffer full drops frame without disconnecting client.
+	if cap(c.sendScreen)-len(c.sendScreen) < len(messages) {
 		return false
 	}
+	for _, message := range messages {
+		c.sendScreen <- message
+	}
+	return true
 }
 
 // Hub maintains the set of active clients and broadcasts messages
@@ -148,6 +156,9 @@ type Hub struct {
 	screenSession      *screenSession
 	screenConfigFrames [][]byte
 	screenKeyFrame     []byte
+	// Whether frames followed the last key frame, so replaying that key frame
+	// is not enough to decode the next live frame.
+	screenKeyFrameStale bool
 
 	// Screen lifecycle state is synchronized with route replacement, while
 	// displayMu lets stop release this lock before a blocked route write ends.
@@ -171,6 +182,16 @@ type controlRoute struct {
 }
 
 var errNoControlRoute = errors.New("no active control route")
+
+// screenMessage is a WebSocket message of the screen stream.
+type screenMessage struct {
+	messageType int
+	data        []byte
+}
+
+// requestKeyFrameMessage is the scrcpy RESET_VIDEO control message. The daemon
+// asks the encoder for a key frame, and restarts it only if none is produced.
+var requestKeyFrameMessage = []byte{17}
 
 type screenSession struct {
 	Width  uint32 `json:"width"`
@@ -293,6 +314,7 @@ func (h *Hub) BeginScreenSession() uint64 {
 	h.screenSession = nil
 	h.screenConfigFrames = nil
 	h.screenKeyFrame = nil
+	h.screenKeyFrameStale = false
 	h.mu.Unlock()
 	h.controlMu.Unlock()
 	return generation
@@ -313,12 +335,18 @@ func (h *Hub) SetScreenSession(generation uint64, width, height uint32) bool {
 	h.screenSession = session
 	h.screenConfigFrames = nil
 	h.screenKeyFrame = nil
+	h.screenKeyFrameStale = false
+	// Publish in the same queue as the frames: the viewer drops its decoder
+	// configuration on a new session, so it must not receive the new one first.
+	message := sessionMessage(session)
+	for client := range h.clients {
+		if client.viewer && !client.needKey.Load() && !client.enqueueScreen(message) {
+			client.needKey.Store(true)
+		}
+	}
 	h.mu.Unlock()
 	h.screenHeaderReady = true
 
-	// Publish while the generation remains locked. A replacement cannot start
-	// between accepting this header and queuing its session event.
-	h.BroadcastEvent("screen_session", session)
 	route := h.controlRoute
 	var err error
 	if route != nil && h.displayOffDesired {
@@ -401,14 +429,30 @@ func (h *Hub) RegisterControlRoute(generation uint64, write func([]byte) error) 
 	}
 	route := &controlRoute{generation: generation, write: write}
 	h.controlRoute = route
-	if !h.screenHeaderReady || !h.displayOffDesired {
-		return route, nil
+	if h.screenHeaderReady && h.displayOffDesired {
+		if err := route.sendDisplayOff(); err != nil {
+			return route, err
+		}
+		h.displayPowerOff = true
 	}
-	if err := route.sendDisplayOff(); err != nil {
-		return route, err
+	// A request made while there was no route was lost.
+	if h.keyFrameNeeded() {
+		if err := route.writeControl(requestKeyFrameMessage); err != nil {
+			return route, err
+		}
 	}
-	h.displayPowerOff = true
 	return route, nil
+}
+
+func (h *Hub) keyFrameNeeded() bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for client := range h.clients {
+		if client.viewer && client.needKey.Load() {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Hub) ClearControlRoute(route *controlRoute) {
@@ -482,8 +526,29 @@ func (r *controlRoute) close() {
 	r.writeMu.Unlock()
 }
 
+func sessionMessage(session *screenSession) screenMessage {
+	// Marshalling two integers cannot fail.
+	data, _ := json.Marshal(WSMessage{Type: "screen_session", Data: session})
+	return screenMessage{websocket.TextMessage, data}
+}
+
+// screenRestartLocked returns everything a decoder needs to start from keyFrame.
+func (h *Hub) screenRestartLocked(keyFrame []byte) []screenMessage {
+	var messages []screenMessage
+	if h.screenSession != nil {
+		messages = append(messages, sessionMessage(h.screenSession))
+	}
+	for _, config := range h.screenConfigFrames {
+		messages = append(messages, screenMessage{websocket.BinaryMessage, config})
+	}
+	return append(messages, screenMessage{websocket.BinaryMessage, keyFrame})
+}
+
 // BroadcastScreenFrame sends one H.264 access unit and retains the small set of
 // decoder inputs needed to start a remote viewer that connects late.
+//
+// A viewer which misses a frame receives nothing more until the next key frame:
+// decoding the following frames would only show corruption.
 func (h *Hub) BroadcastScreenFrame(generation uint64, data []byte) bool {
 	h.controlMu.Lock()
 	if !h.screenActive || generation != h.screenGeneration {
@@ -491,24 +556,74 @@ func (h *Hub) BroadcastScreenFrame(generation uint64, data []byte) bool {
 		return false
 	}
 	h.mu.Lock()
+	isKeyFrame := false
 	if len(data) > 1 {
 		flags := data[0]
+		isKeyFrame = flags&2 != 0
 		if flags&1 != 0 {
 			h.screenConfigFrames = append(h.screenConfigFrames, data)
 			if len(h.screenConfigFrames) > maxScreenReplayConfigFrames {
 				h.screenConfigFrames = h.screenConfigFrames[len(h.screenConfigFrames)-maxScreenReplayConfigFrames:]
 			}
 		}
-		if flags&2 != 0 && len(data) <= maxScreenReplayFrameBytes {
+		if isKeyFrame && len(data) <= maxScreenReplayFrameBytes {
 			h.screenKeyFrame = data
+			h.screenKeyFrameStale = false
+		} else if flags&1 == 0 {
+			h.screenKeyFrameStale = true
 		}
 	}
 	for client := range h.clients {
-		client.enqueueBin(data)
+		if !client.viewer {
+			continue
+		}
+		if client.needKey.Load() {
+			if isKeyFrame && client.enqueueScreen(h.screenRestartLocked(data)...) {
+				client.needKey.Store(false)
+			}
+			continue
+		}
+		if !client.enqueueScreen(screenMessage{websocket.BinaryMessage, data}) {
+			// The writer requests a key frame once it has drained the queue.
+			client.needKey.Store(true)
+		}
 	}
 	h.mu.Unlock()
 	h.controlMu.Unlock()
 	return true
+}
+
+// AttachViewer replays the cached decoder state to a client, then sends it the
+// live screen stream.
+func (h *Hub) AttachViewer(client *Client) {
+	h.mu.Lock()
+	client.viewer = true
+	needKey := h.screenKeyFrameStale
+	if message := h.screenInitMessageLocked(); message != nil {
+		needKey = !client.enqueueScreen(screenMessage{websocket.TextMessage, message}) || needKey
+	}
+	client.needKey.Store(needKey)
+	h.mu.Unlock()
+
+	if needKey {
+		h.forwardControl(requestKeyFrameMessage)
+	}
+}
+
+// SendClipboard forwards the phone clipboard to the screen viewers.
+func (h *Hub) SendClipboard(text string) {
+	data, err := json.Marshal(WSMessage{Type: "clipboard", Data: map[string]string{"text": text}})
+	if err != nil {
+		slog.Error("Failed to marshal clipboard", "error", err)
+		return
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for client := range h.clients {
+		if client.viewer {
+			client.enqueueText(data)
+		}
+	}
 }
 
 func (h *Hub) forwardControl(data []byte) {
@@ -519,12 +634,16 @@ func (h *Hub) forwardControl(data []byte) {
 
 func (h *Hub) screenInitMessage() []byte {
 	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.screenInitMessageLocked()
+}
+
+func (h *Hub) screenInitMessageLocked() []byte {
 	init := screenInit{
 		Session:  h.screenSession,
-		Configs:  append([][]byte(nil), h.screenConfigFrames...),
+		Configs:  h.screenConfigFrames,
 		KeyFrame: h.screenKeyFrame,
 	}
-	h.mu.RUnlock()
 
 	message, err := json.Marshal(WSMessage{Type: "screen_init", Data: init})
 	if err != nil {
@@ -596,7 +715,7 @@ func (ws *WebServer) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		remoteAddr: r.RemoteAddr,
 		userAgent:  r.UserAgent(),
 		send:       make(chan []byte, 256),
-		sendBin:    make(chan []byte, 64),
+		sendScreen: make(chan screenMessage, 64),
 		closed:     make(chan struct{}),
 	}
 
@@ -646,13 +765,7 @@ func (c *Client) readPump() {
 		case "screen_init":
 			// The client requests this after applying its initial status update, so
 			// its screen canvas is ready before replayed config/keyframe data arrives.
-			if init := c.hub.screenInitMessage(); init != nil {
-				c.enqueueText(init)
-			}
-		case "control":
-			// Backward-compatible fallback for older clients.
-			data, _ := json.Marshal(msg.Data)
-			c.hub.forwardControl(data)
+			c.hub.AttachViewer(c)
 		case "client_log":
 			c.logClientEvent(msg.Data)
 		}
@@ -698,7 +811,7 @@ func (c *Client) logClientEvent(data interface{}) {
 
 // writePump writes messages to the WebSocket connection.
 //
-// Text (status/events) and binary (H.264 screen frames) are written by two
+// Text (status/events) and screen messages (mostly H.264 frames) are written by two
 // independent goroutines so that a slow text write can never block binary
 // frame delivery — otherwise periodic BroadcastStatus messages could stall
 // screen frames and cause the remote viewer to freeze on the "connecting"
@@ -706,7 +819,7 @@ func (c *Client) logClientEvent(data interface{}) {
 func (c *Client) writePump() {
 	c.wg.Add(2)
 	go c.writeTextPump()
-	go c.writeBinaryPump()
+	go c.writeScreenPump()
 	c.wg.Wait()
 	c.teardown()
 }
@@ -731,21 +844,24 @@ func (c *Client) writeTextPump() {
 	}
 }
 
-// writeBinaryPump writes binary (H.264) messages from c.sendBin.
-func (c *Client) writeBinaryPump() {
+// writeScreenPump writes screen messages from c.sendScreen.
+func (c *Client) writeScreenPump() {
 	defer c.wg.Done()
 	for {
 		select {
 		case <-c.closed:
 			return
-		case data := <-c.sendBin:
+		case message := <-c.sendScreen:
 			c.writeMu.Lock()
 			c.conn.SetWriteDeadline(time.Now().Add(wsWriteDeadline))
-			err := c.conn.WriteMessage(websocket.BinaryMessage, data)
+			err := c.conn.WriteMessage(message.messageType, message.data)
 			c.writeMu.Unlock()
 			if err != nil {
 				c.teardown()
 				return
+			}
+			if len(c.sendScreen) == 0 && c.needKey.Load() {
+				c.hub.forwardControl(requestKeyFrameMessage)
 			}
 		}
 	}

@@ -51,9 +51,8 @@ const state = {
     clipboardReadEnabled: false,
     lastLocalClipboardText: '',
     lastSentClipboardText: '',
+    pendingPhoneClipboardText: null,
 };
-
-let screenConfigKey = '';
 let screenPendingSessionSize = null;
 let screenLastPopupFitKey = '';
 
@@ -131,7 +130,11 @@ function init() {
         elements.remoteWakeBtn.addEventListener('click', wakeRemotePhoneScreen);
     }
     if (pageMode === 'remote') {
-        window.addEventListener('blur', resetKeyboardState);
+        window.addEventListener('blur', () => {
+            releaseHeldKeys();
+            releaseHeldPointers();
+        });
+        window.addEventListener('focus', flushPhoneClipboard);
         document.addEventListener('paste', handleRemotePaste);
         setInterval(syncLocalClipboardLoop, 1000);
         window.addEventListener('error', (e) => {
@@ -256,6 +259,10 @@ function handleWebSocketMessage(msg) {
 
         case 'screen_init':
             handleScreenInit(msg.data);
+            break;
+
+        case 'clipboard':
+            handlePhoneClipboard(msg.data);
             break;
             
         default:
@@ -1269,9 +1276,30 @@ function showToast(message, type = 'info') {
     }, 3000);
 }
 
-// TODO(allrelay): Revisit Android -> PC clipboard sync. Browsers may reject
-// clipboard writes from WebSocket/timer callbacks, so for now remote clipboard
-// support is intentionally one-way: local clipboard / paste -> Android.
+function handlePhoneClipboard(data) {
+    if (pageMode !== 'remote' || typeof data?.text !== 'string') return;
+    state.pendingPhoneClipboardText = data.text;
+    flushPhoneClipboard();
+}
+
+// Browsers reject clipboard writes from an unfocused page, so the text stays
+// pending until the window gets the focus back.
+async function flushPhoneClipboard() {
+    const text = state.pendingPhoneClipboardText;
+    if (text === null) return;
+    try {
+        await navigator.clipboard.writeText(text);
+    } catch (error) {
+        return;
+    }
+    // Do not send it back to the phone.
+    state.lastLocalClipboardText = text;
+    state.lastSentClipboardText = text;
+    if (state.pendingPhoneClipboardText === text) {
+        state.pendingPhoneClipboardText = null;
+    }
+}
+
 async function maybeEnableLocalClipboardSync() {
     if (pageMode !== 'remote' || state.clipboardSyncPermissionRequested) {
         return;
@@ -1297,11 +1325,17 @@ function resetClipboardState() {
     state.clipboardReadEnabled = false;
     state.lastLocalClipboardText = '';
     state.lastSentClipboardText = '';
+    state.pendingPhoneClipboardText = null;
 }
 
 async function syncLocalClipboardLoop() {
     const screen = getStream('screen');
     if (pageMode !== 'remote' || !screenActive || !state.connected || !screen?.active) {
+        return;
+    }
+    if (state.pendingPhoneClipboardText !== null) {
+        // The phone clipboard is more recent than the local one.
+        await flushPhoneClipboard();
         return;
     }
     if (!state.clipboardReadEnabled || !navigator.clipboard?.readText) {
@@ -1331,6 +1365,7 @@ function handleRemotePaste(e) {
     const text = e.clipboardData?.getData('text/plain') || '';
     if (!text) return;
     e.preventDefault();
+    state.pendingPhoneClipboardText = null;
     state.lastLocalClipboardText = text;
     state.lastSentClipboardText = text;
     sendControlPacket(buildSetClipboardControlMessage(text, true), { force: true });
@@ -1362,13 +1397,21 @@ let screenCtx = null;
 let screenFrameCount = 0;
 let screenLastFpsTime = Date.now();
 let screenFpsCounter = 0;
+let screenDecodeMsTotal = 0;
 let screenActive = false;
 let screenConfigured = false;
-let screenConfig = { sps: [], pps: [] };
+// SPS and PPS in Annex B format
+let screenConfig = null;
+let screenKeyFrameRequestedAt = 0;
 let screenVideoSize = { width: 0, height: 0 };
 let screenDrawRect = { left: 0, top: 0, width: 0, height: 0 };
-let screenPointerDown = false;
-const textInjectedKeysDown = new Set();
+// Last position of each pressed pointer, by pointer id
+const screenPointersDown = new Map();
+let screenInputEl = null;
+// Text of screenInputEl already sent to the phone
+let screenInputText = '';
+// Android keycode of each key pressed on the phone, by browser key code
+const phoneKeysDown = new Map();
 const modifierKeysDown = new Set();
 
 function initScreenViewer() {
@@ -1380,93 +1423,204 @@ function initScreenViewer() {
         return;
     }
 
-    screenCanvasEl.tabIndex = 0;
+    screenInputEl = document.getElementById('screenInput');
 
-    const sendTouch = (action, e) => {
+    screenCanvasEl.addEventListener('pointerdown', (e) => {
         if (!screenActive) return;
-        const position = getScreenPointerPosition(e, { clampToFrame: action !== ANDROID_MOTION_ACTION_DOWN });
+        e.preventDefault();
+        focusScreenInput();
+        // The phone cursor may move, so the text typed next is unrelated.
+        resetScreenInput();
+        if (e.pointerType === 'mouse' && e.button !== 0) {
+            // Same shortcuts as scrcpy
+            if (e.button === 1) sendKeyPress(ANDROID_KEYCODE_HOME);
+            if (e.button === 2) sendKeyPress(ANDROID_KEYCODE_BACK);
+            return;
+        }
+        const position = getScreenPointerPosition(e);
         if (!position) return;
-        sendControlPacket(buildTouchControlMessage({
-            action,
-            pointerId: 0,
-            x: position.x,
-            y: position.y,
-            screenWidth: position.screenWidth,
-            screenHeight: position.screenHeight,
-            pressure: action === ANDROID_MOTION_ACTION_UP ? 0 : 1,
-            actionButton: ANDROID_BUTTON_PRIMARY,
-            buttons: action === ANDROID_MOTION_ACTION_UP ? 0 : ANDROID_BUTTON_PRIMARY,
-        }));
+        // Keep receiving the events if the pointer leaves the window.
+        screenCanvasEl.setPointerCapture(e.pointerId);
+        sendTouch(ANDROID_MOTION_ACTION_DOWN, e.pointerId, position);
+    });
+    screenCanvasEl.addEventListener('pointermove', (e) => {
+        if (!screenPointersDown.has(e.pointerId)) return;
+        sendTouch(ANDROID_MOTION_ACTION_MOVE, e.pointerId, getScreenPointerPosition(e, { clampToFrame: true }));
+    });
+    const onPointerEnd = (e) => {
+        if (!screenPointersDown.has(e.pointerId)) return;
+        if (e.type === 'pointerup' && e.pointerType === 'mouse' && e.button !== 0) return;
+        sendTouch(ANDROID_MOTION_ACTION_UP, e.pointerId, getScreenPointerPosition(e, { clampToFrame: true }));
     };
+    screenCanvasEl.addEventListener('pointerup', onPointerEnd);
+    screenCanvasEl.addEventListener('pointercancel', onPointerEnd);
+    screenCanvasEl.addEventListener('contextmenu', (e) => e.preventDefault());
+    // The default action of mousedown would remove the focus from the text input.
+    screenCanvasEl.addEventListener('mousedown', (e) => e.preventDefault());
 
-    screenCanvasEl.addEventListener('mousedown', (e) => {
-        if (!screenActive || e.button !== 0) return;
-        e.preventDefault();
-        screenCanvasEl.focus();
-        screenPointerDown = true;
-        sendTouch(ANDROID_MOTION_ACTION_DOWN, e);
-    });
-    screenCanvasEl.addEventListener('mouseup', (e) => {
-        if (!screenActive || e.button !== 0) return;
-        e.preventDefault();
-        sendTouch(ANDROID_MOTION_ACTION_UP, e);
-        screenPointerDown = false;
-    });
-    screenCanvasEl.addEventListener('mouseleave', (e) => {
-        if (!screenActive || !screenPointerDown) return;
-        sendTouch(ANDROID_MOTION_ACTION_UP, e);
-        screenPointerDown = false;
-    });
-    screenCanvasEl.addEventListener('mousemove', (e) => {
-        if (!screenActive || !screenPointerDown) return;
-        e.preventDefault();
-        sendTouch(ANDROID_MOTION_ACTION_MOVE, e);
-    });
-
-    document.addEventListener('keydown', (e) => {
+    screenCanvasEl.addEventListener('wheel', (e) => {
         if (!screenActive) return;
-        updateModifierKeyState(e, true);
-
-        if (shouldInjectTextInput(e)) {
-            e.preventDefault();
-            if (e.code) {
-                textInjectedKeysDown.add(e.code);
-            }
-            sendControlPacket(buildTextControlMessage(e.key));
-            return;
-        }
-
-        const keycode = mapBrowserKeyToAndroid(e);
-        if (keycode == null) return;
         e.preventDefault();
-        sendControlPacket(buildKeyControlMessage({
-            action: ANDROID_KEY_ACTION_DOWN,
-            keycode,
-            repeat: e.repeat ? 1 : 0,
-            metaState: getAndroidMetaState(e),
-        }));
+        const position = getScreenPointerPosition(e);
+        if (!position) return;
+        const unit = e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 100 : 3;
+        sendControlPacket(buildScrollControlMessage(position, e.deltaX / unit, -e.deltaY / unit));
+    }, { passive: false });
+
+    document.addEventListener('keydown', handleScreenKeyDown);
+    document.addEventListener('keyup', handleScreenKeyUp);
+    screenInputEl.addEventListener('input', (e) => {
+        // Wait for the end of the composition to send its result.
+        if (!e.isComposing) sendScreenInputChanges();
     });
-    document.addEventListener('keyup', (e) => {
-        if (!screenActive) return;
-        if (e.code && textInjectedKeysDown.has(e.code)) {
-            textInjectedKeysDown.delete(e.code);
-            e.preventDefault();
-            return;
-        }
-        const keycode = mapBrowserKeyToAndroid(e);
-        if (keycode == null) {
-            updateModifierKeyState(e, false);
-            return;
-        }
-        e.preventDefault();
-        sendControlPacket(buildKeyControlMessage({
-            action: ANDROID_KEY_ACTION_UP,
-            keycode,
-            repeat: 0,
-            metaState: getAndroidMetaState(e),
-        }));
-        updateModifierKeyState(e, false);
-    });
+    screenInputEl.addEventListener('compositionend', sendScreenInputChanges);
+}
+
+function sendTouch(action, pointerId, position) {
+    if (!position) {
+        position = screenPointersDown.get(pointerId);
+    }
+    if (!position) return;
+    const up = action === ANDROID_MOTION_ACTION_UP;
+    if (up) {
+        screenPointersDown.delete(pointerId);
+    } else {
+        screenPointersDown.set(pointerId, position);
+    }
+    sendControlPacket(buildTouchControlMessage({
+        action,
+        pointerId,
+        x: position.x,
+        y: position.y,
+        screenWidth: position.screenWidth,
+        screenHeight: position.screenHeight,
+        pressure: up ? 0 : 1,
+        actionButton: ANDROID_BUTTON_PRIMARY,
+        buttons: up ? 0 : ANDROID_BUTTON_PRIMARY,
+    }));
+}
+
+function releaseHeldPointers() {
+    for (const pointerId of [...screenPointersDown.keys()]) {
+        sendTouch(ANDROID_MOTION_ACTION_UP, pointerId, null);
+    }
+}
+
+function sendKeyPress(keycode, metaState = 0) {
+    for (const action of [ANDROID_KEY_ACTION_DOWN, ANDROID_KEY_ACTION_UP]) {
+        sendControlPacket(buildKeyControlMessage({ action, keycode, metaState }));
+    }
+}
+
+function focusScreenInput() {
+    if (screenInputEl && document.activeElement !== screenInputEl) {
+        screenInputEl.focus({ preventScroll: true });
+    }
+}
+
+// Forget the typed text: it is only kept so that input methods can edit it.
+function resetScreenInput() {
+    if (screenInputEl) screenInputEl.value = '';
+    screenInputText = '';
+}
+
+// Send the difference between the text input and what the phone already received.
+// Input methods may replace the previous characters instead of only adding new ones.
+function sendScreenInputChanges() {
+    const text = screenInputEl.value.normalize('NFC');
+    if (!screenActive) {
+        resetScreenInput();
+        return;
+    }
+    const before = Array.from(screenInputText);
+    const after = Array.from(text);
+    let common = 0;
+    while (common < before.length && common < after.length && before[common] === after[common]) {
+        common++;
+    }
+    for (let i = common; i < before.length; i++) {
+        sendKeyPress(ANDROID_KEYCODE_DEL);
+    }
+    const added = after.slice(common).join('');
+    if (added) {
+        sendText(added);
+    }
+    screenInputText = text;
+    if (after.length > SCREEN_INPUT_MAX_LENGTH && /\s$/.test(text)) {
+        resetScreenInput();
+    }
+}
+
+function sendText(text) {
+    if (new TextEncoder().encode(text).length <= SCRCPY_INJECT_TEXT_MAX_LENGTH) {
+        sendControlPacket(buildTextControlMessage(text));
+    } else {
+        sendControlPacket(buildSetClipboardControlMessage(text, true));
+    }
+}
+
+function isPasteShortcut(e) {
+    if (e.altKey) return false;
+    return ((e.ctrlKey || e.metaKey) && e.code === 'KeyV') || (e.shiftKey && !e.ctrlKey && e.code === 'Insert');
+}
+
+function handleScreenKeyDown(e) {
+    if (!screenActive) return;
+    // The key is handled by the input method.
+    if (e.isComposing || e.keyCode === 229) return;
+    focusScreenInput();
+    updateModifierKeyState(e, true);
+
+    // Let the browser fire the paste event, which provides the local clipboard.
+    if (isPasteShortcut(e)) {
+        resetScreenInput();
+        return;
+    }
+    // Let the text input receive the character, or remove one it still contains.
+    if (isTextKey(e) || (e.code === 'Backspace' && !e.ctrlKey && !e.altKey && screenInputText)) return;
+
+    const keycode = mapBrowserKeyToAndroid(e);
+    if (keycode == null) return;
+    e.preventDefault();
+    if (!isModifierKey(e)) {
+        resetScreenInput();
+    }
+    phoneKeysDown.set(e.code, keycode);
+    sendControlPacket(buildKeyControlMessage({
+        action: ANDROID_KEY_ACTION_DOWN,
+        keycode,
+        repeat: e.repeat ? 1 : 0,
+        metaState: getAndroidMetaState(e),
+    }));
+}
+
+function handleScreenKeyUp(e) {
+    updateModifierKeyState(e, false);
+    const keycode = phoneKeysDown.get(e.code);
+    if (keycode === undefined) return;
+    e.preventDefault();
+    phoneKeysDown.delete(e.code);
+    sendControlPacket(buildKeyControlMessage({
+        action: ANDROID_KEY_ACTION_UP,
+        keycode,
+        metaState: getAndroidMetaState(e),
+    }));
+}
+
+// The page does not receive the keyup events once it has lost the focus.
+function releaseHeldKeys() {
+    for (const keycode of phoneKeysDown.values()) {
+        sendControlPacket(buildKeyControlMessage({ action: ANDROID_KEY_ACTION_UP, keycode }));
+    }
+    phoneKeysDown.clear();
+    modifierKeysDown.clear();
+}
+
+function requestScreenKeyFrame() {
+    const now = performance.now();
+    if (now - screenKeyFrameRequestedAt < 1000) return;
+    screenKeyFrameRequestedAt = now;
+    sendControlPacket(new Uint8Array([SCRCPY_CONTROL_TYPE_RESET_VIDEO]));
 }
 
 function sendControlPacket(data, options = {}) {
@@ -1486,6 +1640,7 @@ function ensureScreenDecoder() {
         output(frame) {
             screenFrameCount++;
             screenFpsCounter++;
+            screenDecodeMsTotal += performance.now() - frame.timestamp / 1000;
 
             if (!screenCanvasEl.classList.contains('active')) {
                 screenCanvasEl.classList.add('active');
@@ -1518,68 +1673,48 @@ function ensureScreenDecoder() {
 
             const now = Date.now();
             if (now - screenLastFpsTime >= 1000) {
-                document.getElementById('screenFPS').textContent = screenFpsCounter + ' FPS';
+                const decodeMs = Math.round(screenDecodeMsTotal / screenFpsCounter);
+                document.getElementById('screenFPS').textContent = `${screenFpsCounter} FPS · decode ${decodeMs} ms`;
                 screenFpsCounter = 0;
+                screenDecodeMsTotal = 0;
                 screenLastFpsTime = now;
             }
         },
         error(err) {
             console.error('Screen decoder error:', err);
             emitClientLog('error', 'screen_decoder_error', { error: summarizeLogValue(err) });
+            // The decoder is closed on error.
+            resetScreenDecoder();
+            requestScreenKeyFrame();
         }
     });
 
     return screenDecoder;
 }
 
-function configureScreenDecoderFromConfig(force = false) {
-    if (!screenConfig.sps.length || !screenConfig.pps.length) return false;
-
-    const sps = screenConfig.sps[0];
-    const pps = screenConfig.pps[0];
-    if (sps.length < 4) return false;
+function configureScreenDecoder() {
+    const sps = findSPS(screenConfig);
+    if (!sps) return false;
 
     const codec = `avc1.${toHex2(sps[1])}${toHex2(sps[2])}${toHex2(sps[3])}`;
-    const description = buildAvcC(screenConfig.sps, screenConfig.pps);
-    const nextKey = `${codec}:${bytesToHex(description)}`;
-
-    if (screenConfigured && !force && screenConfigKey === nextKey) {
-        return true;
-    }
-
-    resetScreenDecoderForReconfigure();
-    const decoder = ensureScreenDecoder();
-    decoder.configure({
-        codec,
-        description,
-        optimizeForLatency: false,
-    });
+    // Without description, the decoder expects the Annex B format sent by the phone.
+    ensureScreenDecoder().configure({ codec, optimizeForLatency: true });
     screenConfigured = true;
-    screenConfigKey = nextKey;
-    emitClientLog('info', 'screen_decoder_configured', {
-        codec,
-        sps: screenConfig.sps.length,
-        pps: screenConfig.pps.length,
-        force,
-    });
+    emitClientLog('info', 'screen_decoder_configured', { codec });
     return true;
 }
 
 function destroyScreenDecoder() {
-    if (screenDecoder) {
-        try { screenDecoder.close(); } catch (e) {}
-        screenDecoder = null;
-    }
-    screenConfigured = false;
-    screenConfigKey = '';
-    screenConfig = { sps: [], pps: [] };
+    resetScreenDecoder();
+    screenConfig = null;
     screenPendingSessionSize = null;
     screenLastPopupFitKey = '';
     screenVideoSize = { width: 0, height: 0 };
     screenDrawRect = { left: 0, top: 0, width: 0, height: 0 };
-    screenPointerDown = false;
+    screenPointersDown.clear();
     screenFrameCount = 0;
     screenFpsCounter = 0;
+    screenDecodeMsTotal = 0;
     if (screenCanvasEl) {
         screenCanvasEl.classList.remove('active');
     }
@@ -1597,167 +1732,58 @@ function handleBinaryFrame(data) {
 
     try {
         const flags = data[0];
-        const payload = data.slice(1);
+        const payload = data.subarray(1);
         const isConfig = (flags & 0x01) !== 0;
         const isKey = (flags & 0x02) !== 0;
 
-        const nalUnits = extractAnnexBNALUnits(payload);
-        if (!nalUnits.length) return;
-
-        const configChanged = collectScreenConfig(nalUnits);
-        if (!screenConfigured || configChanged || isConfig) {
-            configureScreenDecoderFromConfig(configChanged || isConfig);
-        }
-
         if (isConfig) {
+            // A new SPS replaces the configuration, a separate PPS completes it.
+            screenConfig = screenConfig && !findSPS(payload) ? concatBytes(screenConfig, payload) : payload;
+            screenConfigured = false;
             return;
         }
-        if (!screenConfigured) {
-            console.warn('Screen frame dropped: decoder not configured yet');
+        if (!screenConfigured && (!isKey || !screenConfig || !configureScreenDecoder())) {
+            // Decoding can only start from a key frame.
+            requestScreenKeyFrame();
             return;
         }
 
-        const chunkData = annexBAccessUnitToAVCC(payload);
-        const chunkType = isKey || containsIDR(nalUnits) ? 'key' : 'delta';
         ensureScreenDecoder().decode(new EncodedVideoChunk({
-            type: chunkType,
-            timestamp: performance.now() * 1000,
-            duration: 0,
-            data: chunkData,
+            type: isKey ? 'key' : 'delta',
+            timestamp: Math.round(performance.now() * 1000),
+            // In Annex B format, the key frames must contain the configuration.
+            data: isKey ? concatBytes(screenConfig, payload) : payload,
         }));
     } catch (err) {
         console.error('Screen decode error:', err);
         emitClientLog('error', 'screen_decode_error', { error: summarizeLogValue(err) });
-        resetScreenDecoderForReconfigure();
+        resetScreenDecoder();
+        requestScreenKeyFrame();
     }
 }
 
-function extractAnnexBNALUnits(data) {
-    const view = data instanceof Uint8Array ? data : new Uint8Array(data);
-    const starts = [];
-
-    for (let i = 0; i < view.length - 3; i++) {
-        if (view[i] === 0x00 && view[i + 1] === 0x00) {
-            if (view[i + 2] === 0x01) {
-                starts.push({ index: i, len: 3 });
-                i += 2;
-            } else if (view[i + 2] === 0x00 && view[i + 3] === 0x01) {
-                starts.push({ index: i, len: 4 });
-                i += 3;
-            }
-        }
-    }
-
-    if (!starts.length) {
-        return [];
-    }
-
-    const nalUnits = [];
-    for (let i = 0; i < starts.length; i++) {
-        const start = starts[i].index + starts[i].len;
-        const end = i + 1 < starts.length ? starts[i + 1].index : view.length;
-        if (end > start) {
-            nalUnits.push(view.slice(start, end));
-        }
-    }
-    return nalUnits;
-}
-
-function annexBAccessUnitToAVCC(data) {
-    const nalUnits = extractAnnexBNALUnits(data);
-    let total = 0;
-    for (const nal of nalUnits) {
-        total += 4 + nal.length;
-    }
-    const out = new Uint8Array(total);
-    let offset = 0;
-    for (const nal of nalUnits) {
-        const len = nal.length;
-        out[offset + 0] = (len >>> 24) & 0xFF;
-        out[offset + 1] = (len >>> 16) & 0xFF;
-        out[offset + 2] = (len >>> 8) & 0xFF;
-        out[offset + 3] = len & 0xFF;
-        out.set(nal, offset + 4);
-        offset += 4 + len;
-    }
+function concatBytes(a, b) {
+    const out = new Uint8Array(a.length + b.length);
+    out.set(a);
+    out.set(b, a.length);
     return out;
 }
 
-function collectScreenConfig(nalUnits) {
-    const next = { sps: [], pps: [] };
-    for (const nal of nalUnits) {
-        if (!nal.length) continue;
-        const nalType = nal[0] & 0x1F;
-        if (nalType === 7) {
-            next.sps.push(nal);
-        } else if (nalType === 8) {
-            next.pps.push(nal);
+// Return the SPS NAL unit (and what follows) of an Annex B configuration.
+function findSPS(data) {
+    for (let i = 0; i + 6 < data.length; i++) {
+        if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1 && (data[i + 3] & 0x1F) === 7) {
+            return data.subarray(i + 3);
         }
     }
-
-    if (!next.sps.length && !next.pps.length) {
-        return false;
-    }
-
-    const nextKey = `${next.sps.map(bytesToHex).join('|')}::${next.pps.map(bytesToHex).join('|')}`;
-    const currentKey = `${screenConfig.sps.map(bytesToHex).join('|')}::${screenConfig.pps.map(bytesToHex).join('|')}`;
-    if (nextKey === currentKey) {
-        return false;
-    }
-
-    if (next.sps.length) {
-        screenConfig.sps = next.sps;
-    }
-    if (next.pps.length) {
-        screenConfig.pps = next.pps;
-    }
-    return true;
-}
-
-function containsIDR(nalUnits) {
-    return nalUnits.some(nal => nal.length && ((nal[0] & 0x1F) === 5));
-}
-
-function buildAvcC(spsList, ppsList) {
-    const sps = spsList[0];
-    const pps = ppsList[0];
-    const size = 11 + sps.length + pps.length;
-    const out = new Uint8Array(size);
-    let o = 0;
-    out[o++] = 1;
-    out[o++] = sps[1];
-    out[o++] = sps[2];
-    out[o++] = sps[3];
-    out[o++] = 0xFF;
-    out[o++] = 0xE0 | 1;
-    out[o++] = (sps.length >>> 8) & 0xFF;
-    out[o++] = sps.length & 0xFF;
-    out.set(sps, o);
-    o += sps.length;
-    out[o++] = 1;
-    out[o++] = (pps.length >>> 8) & 0xFF;
-    out[o++] = pps.length & 0xFF;
-    out.set(pps, o);
-    return out;
+    return null;
 }
 
 function toHex2(value) {
     return value.toString(16).padStart(2, '0');
 }
 
-function byteArrayEquals(a, b) {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) {
-        if (a[i] !== b[i]) return false;
-    }
-    return true;
-}
-
-function bytesToHex(data) {
-    return Array.from(data, b => b.toString(16).padStart(2, '0')).join('');
-}
-
-function resetScreenDecoderForReconfigure() {
+function resetScreenDecoder() {
     if (screenDecoder) {
         try { screenDecoder.close(); } catch (e) {}
         screenDecoder = null;
@@ -1768,9 +1794,7 @@ function resetScreenDecoderForReconfigure() {
 function handleScreenInit(data) {
     if (!screenActive || !data) return;
 
-    // This is one text WebSocket message so session metadata is processed
-    // before its cached SPS/PPS and IDR frame, regardless of the separate
-    // live text/binary WebSocket writers.
+    // Session metadata must be processed before the cached SPS/PPS and IDR frame.
     if (data.session) {
         handleScreenSession(data.session);
     }
@@ -1806,9 +1830,8 @@ function handleScreenSession(data) {
 
     // Rotation/resolution change creates a brand-new encoder session on Android.
     // Drop both decoder state and codec config so we wait for fresh SPS/PPS.
-    screenConfig = { sps: [], pps: [] };
-    screenConfigKey = '';
-    resetScreenDecoderForReconfigure();
+    screenConfig = null;
+    resetScreenDecoder();
 }
 
 function fitPopupToVideo(width, height) {
@@ -1839,10 +1862,17 @@ function fitPopupToVideo(width, height) {
 const SCRCPY_CONTROL_TYPE_KEYCODE = 0;
 const SCRCPY_CONTROL_TYPE_TEXT = 1;
 const SCRCPY_CONTROL_TYPE_TOUCH = 2;
+const SCRCPY_CONTROL_TYPE_SCROLL = 3;
 const SCRCPY_CONTROL_TYPE_SET_CLIPBOARD = 9;
 const SCRCPY_CONTROL_TYPE_SET_DISPLAY_POWER = 10;
+// The AllRelay daemon only restarts the encoder if it cannot produce a key frame.
+const SCRCPY_CONTROL_TYPE_RESET_VIDEO = 17;
 const SCRCPY_INJECT_TEXT_MAX_LENGTH = 300;
 const SCRCPY_CLIPBOARD_TEXT_MAX_LENGTH = (1 << 18) - 14;
+const SCREEN_INPUT_MAX_LENGTH = 200;
+const ANDROID_KEYCODE_HOME = 3;
+const ANDROID_KEYCODE_BACK = 4;
+const ANDROID_KEYCODE_DEL = 67;
 const ANDROID_KEY_ACTION_DOWN = 0;
 const ANDROID_KEY_ACTION_UP = 1;
 const ANDROID_MOTION_ACTION_DOWN = 0;
@@ -1981,6 +2011,25 @@ function buildTouchControlMessage({ action, pointerId, x, y, screenWidth, screen
     return data;
 }
 
+function buildScrollControlMessage(position, hScroll, vScroll) {
+    const data = new Uint8Array(21);
+    const view = new DataView(data.buffer);
+    view.setUint8(0, SCRCPY_CONTROL_TYPE_SCROLL);
+    view.setInt32(1, position.x, false);
+    view.setInt32(5, position.y, false);
+    view.setUint16(9, position.screenWidth, false);
+    view.setUint16(11, position.screenHeight, false);
+    view.setInt16(13, scrollToI16FixedPoint(hScroll), false);
+    view.setInt16(15, scrollToI16FixedPoint(vScroll), false);
+    view.setInt32(17, 0, false);
+    return data;
+}
+
+// The protocol range is [-16, 16]
+function scrollToI16FixedPoint(value) {
+    return clamp(Math.round(value / 16 * 0x8000), -0x8000, 0x7fff);
+}
+
 function buildSetDisplayPowerControlMessage(on) {
     const data = new Uint8Array(2);
     const view = new DataView(data.buffer);
@@ -2005,42 +2054,31 @@ function clamp(value, min, max) {
 }
 
 function truncateUTF8(text, maxBytes) {
-    if (!text) return '';
-    const encoder = new TextEncoder();
-    let out = '';
-    for (const ch of text) {
-        const next = out + ch;
-        if (encoder.encode(next).length > maxBytes) {
-            break;
-        }
-        out = next;
-    }
-    return out;
+    // encodeInto() never splits a character
+    const { read } = new TextEncoder().encodeInto(text, new Uint8Array(maxBytes));
+    return text.slice(0, read);
 }
 
-function shouldInjectTextInput(e) {
-    if (e.isComposing) return false;
+function isTextKey(e) {
+    // Dead keys are handled by the text input
+    if (e.key === 'Dead') return true;
     if (!e.key || e.key.length !== 1) return false;
     if (e.ctrlKey || e.metaKey) return false;
     if (e.altKey && !e.getModifierState('AltGraph')) return false;
     return true;
 }
 
+function isModifierKey(e) {
+    return ['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight'].includes(e.code);
+}
+
 function updateModifierKeyState(e, isDown) {
-    if (!e.code) return;
-    if (!['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight'].includes(e.code)) {
-        return;
-    }
+    if (!isModifierKey(e)) return;
     if (isDown) {
         modifierKeysDown.add(e.code);
     } else {
         modifierKeysDown.delete(e.code);
     }
-}
-
-function resetKeyboardState() {
-    textInjectedKeysDown.clear();
-    modifierKeysDown.clear();
 }
 
 function getAndroidMetaState(e) {
@@ -2128,11 +2166,12 @@ function mapBrowserKeyToAndroid(e) {
 
 function showScreenViewer(show) {
     screenActive = pageMode === 'remote' && !!screenCanvasEl && !!screenCtx ? show : false;
-    if (show && pageMode === 'remote' && screenCanvasEl) {
-        screenCanvasEl.focus();
-    }
-    if (!screenActive) {
-        resetKeyboardState();
+    if (screenActive) {
+        focusScreenInput();
+    } else {
+        phoneKeysDown.clear();
+        modifierKeysDown.clear();
+        resetScreenInput();
         destroyScreenDecoder();
     }
 }

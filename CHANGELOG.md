@@ -1,5 +1,27 @@
 # Changelog
 
+## 2026-12-22 — v0.2.20
+
+### Added
+- Type on the phone with a PC input method (Vietnamese, emoji, accents). Text the phone keyboard map cannot express is pasted, then the phone clipboard is restored.
+- Text copied on the phone reaches the PC clipboard while the remote window is open.
+- Mouse wheel scrolling, multi-touch, right click for Back and middle click for Home in the remote window.
+- The remote window shows the decoding time next to the frame rate.
+
+### Changed
+- The phone keeps Wi-Fi out of power-save while a stream is running, and leaves it when all streams stop.
+- The browser decodes each screen frame immediately instead of holding it until the next one.
+
+### Fixed
+- Ctrl+V in the remote window pastes the current PC clipboard instead of the last text synchronized to the phone.
+- Pasting a long text no longer freezes the remote window.
+- A viewer that misses a screen frame, joins late or hits a decoder error requests a key frame instead of showing corruption for up to 10 seconds.
+- The control connection reopens by itself if it drops during a screen session.
+- Keys and touches are released when the remote window loses focus, and a drag continues outside the window.
+
+### Packaging
+- Debian and Android versions advanced to `0.2.20` with Android `versionCode` 5.
+
 ## 2026-10-15 — v0.2.19
 
 ### Changed

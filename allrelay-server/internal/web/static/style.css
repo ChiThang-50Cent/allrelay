@@ -777,6 +777,21 @@ body[data-page="remote"] .screen-canvas {
     display: block;
 }
 
+.screen-input {
+    position: absolute;
+    left: 8px;
+    bottom: 8px;
+    width: 1px;
+    height: 1em;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    resize: none;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+}
+
 .screen-placeholder {
     display: flex;
     flex-direction: column;

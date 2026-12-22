@@ -21,6 +21,7 @@ import com.genymobile.scrcpy.device.Device;
 import com.genymobile.scrcpy.device.FoldManager;
 import com.genymobile.scrcpy.device.Streamer;
 import com.genymobile.scrcpy.device.WifiConnection;
+import com.genymobile.scrcpy.device.WifiLowLatency;
 import com.genymobile.scrcpy.device.WifiStreamer;
 import com.genymobile.scrcpy.model.ConfigurationException;
 import com.genymobile.scrcpy.model.NewDisplay;
@@ -35,6 +36,7 @@ import com.genymobile.scrcpy.video.CameraCapture;
 import com.genymobile.scrcpy.video.MultiCapture;
 import com.genymobile.scrcpy.video.NewDisplayCapture;
 import com.genymobile.scrcpy.video.ScreenCapture;
+import com.genymobile.scrcpy.video.ScreenControlBridge;
 import com.genymobile.scrcpy.video.SurfaceCapture;
 import com.genymobile.scrcpy.video.SurfaceEncoder;
 import com.genymobile.scrcpy.video.VideoSource;
@@ -56,6 +58,11 @@ import java.util.List;
 public final class Server {
 
     public static final String SERVER_PATH;
+
+    // Limit the frames queued by the kernel when the Wi-Fi is slow: beyond that, the encoder must skip frames instead of increasing the latency
+    private static final int SCREEN_SEND_BUFFER_SIZE = 256 * 1024;
+
+    private static final ScreenControlBridge SCREEN_CONTROL_BRIDGE = new ScreenControlBridge();
 
     static {
         String[] classPaths = System.getProperty("java.class.path").split(File.pathSeparator);
@@ -159,61 +166,49 @@ public final class Server {
                 try {
                     // Fast path: persistent daemon mode for independently managed ports.
                     // Keep enabled ports open permanently and accept reconnections in a loop.
-                    // Speaker daemon runs on main thread (waits on reverse playback lifecycle).
-                    // Screen, camera, mic, and control daemons run on background threads.
+                    // All daemons run on background threads, the main thread runs the main looper
+                    // (required by system callbacks, for example clipboard changes).
                     if (daemon
                             && (speakerEnabled || cameraDaemonEnabled || micEnabled || video || control)) {
                     // Start mDNS advertisement so PC can discover this phone.
-                    // Run on a background thread — main thread is blocked by speaker daemon.
                     new Thread(() -> startMdnsAdvertiser(wifiPort), "discovery").start();
-
-                        Thread cameraThread = null;
-                        Thread micThread = null;
-                        Thread screenThread = null;
-                        Thread controlThread = null;
 
                         // Screen daemon: mirror display to port 5000
                         if (video) {
                             int screenPort = wifiPort + 0;
-                            screenThread = startScreenDaemon(screenPort, options);
+                            startScreenDaemon(screenPort, options);
                         }
 
                         if (cameraDaemonEnabled) {
                             int cameraPort = wifiPort + 1;
-                            cameraThread = startCameraDaemon(cameraPort, options);
+                            startCameraDaemon(cameraPort, options);
                         }
 
                         if (micEnabled) {
                             int micPort = wifiPort + 2;
-                            micThread = startMicDaemon(micPort, options);
+                            startMicDaemon(micPort, options);
                         }
 
                         // Control daemon: receive touch/key events on port 5004
                         if (control) {
                             int controlPort = wifiPort + 4;
-                            controlThread = startControlDaemon(controlPort, options, cleanUp);
+                            startControlDaemon(controlPort, options, cleanUp);
                         }
 
-                        // Speaker daemon runs on main thread and blocks until fatal exit.
                         if (speakerEnabled) {
                             int speakerPort = wifiPort + 3;
-                            runSpeakerDaemon(speakerPort);
-                        } else {
-                            // Wait for any other daemon threads
-                            if (screenThread != null) {
-                                try { screenThread.join(); } catch (InterruptedException ignored) {}
-                            }
-                            if (cameraThread != null) {
-                                try { cameraThread.join(); } catch (InterruptedException ignored) {}
-                            }
-                            if (micThread != null) {
-                                try { micThread.join(); } catch (InterruptedException ignored) {}
-                            }
-                            if (controlThread != null) {
-                                try { controlThread.join(); } catch (InterruptedException ignored) {}
-                            }
+                            Thread speakerThread = new Thread(() -> {
+                                while (true) {
+                                    // Only returns if the port could not be bound
+                                    runSpeakerDaemon(speakerPort);
+                                }
+                            }, "speaker-daemon");
+                            speakerThread.setDaemon(true);
+                            speakerThread.start();
                         }
-                        continue;
+
+                        Looper.loop();
+                        return;
                     }
 
                     // Fast path: speaker-only (non-daemon) — one-shot.
@@ -541,6 +536,7 @@ public final class Server {
             }
         });
 
+        WifiLowLatency.startHelper();
         dropRootPrivileges();
 
         prepareMainLooper();
@@ -740,6 +736,7 @@ public final class Server {
 
     private static void runStream(java.net.Socket socket, AsyncProcessor processor, Runnable captureStop, String streamName) throws Exception {
         final boolean[] fatal = {false};
+        WifiLowLatency.acquire();
         try {
             processor.start((fatalError) -> fatal[0] = fatalError);
             try {
@@ -775,6 +772,7 @@ public final class Server {
                         Ln.w(streamName + " capture stop error: " + e.getMessage(), e);
                     }
                 }
+                WifiLowLatency.release();
                 Ln.i(streamName + " stream cleanup done");
             }
         }
@@ -992,6 +990,7 @@ public final class Server {
                         Ln.i("Waiting for screen client on port " + screenPort + "...");
                         screenSocket = screenServer.accept();
                         screenSocket.setTcpNoDelay(true);
+                        screenSocket.setSendBufferSize(SCREEN_SEND_BUFFER_SIZE);
                         Ln.i("Screen client connected from " + screenSocket.getRemoteSocketAddress());
                         runScreenStream(screenSocket, options);
 
@@ -1118,15 +1117,19 @@ public final class Server {
 
             OutputStream outputStream = socket.getOutputStream();
 
-            // Pass null for VirtualDisplayListener for now — screen can run standalone.
-            ScreenCapture screenCapture = new ScreenCapture(null, options);
+            ScreenCapture screenCapture = new ScreenCapture(SCREEN_CONTROL_BRIDGE, options);
             WifiStreamer streamer = new WifiStreamer(
                     outputStream, options.getVideoCodec(), StreamId.SCREEN,
                     options.getSendStreamMeta(), options.getSendFrameMeta());
             WifiSurfaceEncoder encoder = new WifiSurfaceEncoder(
                     screenCapture, streamer, options);
 
-            runStream(socket, encoder, screenCapture::stop, "Screen");
+            SCREEN_CONTROL_BRIDGE.attachCapture(screenCapture);
+            try {
+                runStream(socket, encoder, screenCapture::stop, "Screen");
+            } finally {
+                SCREEN_CONTROL_BRIDGE.detachCapture(screenCapture);
+            }
         }
     }
 
@@ -1141,6 +1144,11 @@ public final class Server {
         ControlChannel controlChannel = new ControlChannel(inputStream, outputStream);
         Controller controller = new Controller(controlChannel, cleanUp, options);
 
-        runStream(socket, controller, null, "Control");
+        SCREEN_CONTROL_BRIDGE.attachController(controller);
+        try {
+            runStream(socket, controller, null, "Control");
+        } finally {
+            SCREEN_CONTROL_BRIDGE.detachController(controller);
+        }
     }
 }

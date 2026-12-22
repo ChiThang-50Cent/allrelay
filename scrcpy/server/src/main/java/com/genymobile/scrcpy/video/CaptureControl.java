@@ -1,6 +1,7 @@
 package com.genymobile.scrcpy.video;
 
 import android.media.MediaCodec;
+import android.os.Bundle;
 
 public class CaptureControl {
 
@@ -13,6 +14,8 @@ public class CaptureControl {
 
     // Current instance of MediaCodec to "interrupt" on reset
     private MediaCodec runningMediaCodec;
+
+    private long keyFrameCount;
 
     public synchronized boolean isResetRequested() {
         return reset != 0;
@@ -34,6 +37,37 @@ public class CaptureControl {
                 // ignore
             }
         }
+    }
+
+    /**
+     * Ask the encoder for a key frame without restarting it.
+     *
+     * @return a token for {@link #resetIfNoKeyFrameSince(long)}
+     */
+    public synchronized long requestKeyFrame() {
+        if (runningMediaCodec != null) {
+            Bundle params = new Bundle();
+            params.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+            try {
+                runningMediaCodec.setParameters(params);
+            } catch (IllegalStateException e) {
+                // ignore
+            }
+        }
+        return keyFrameCount;
+    }
+
+    /**
+     * A static screen gives the encoder no input to turn into a key frame, so restart the capture if the request had no effect.
+     */
+    public synchronized void resetIfNoKeyFrameSince(long token) {
+        if (keyFrameCount == token) {
+            reset(RESET_REASON_CLIENT_RESET);
+        }
+    }
+
+    public synchronized void onKeyFrame() {
+        ++keyFrameCount;
     }
 
     public synchronized void setRunningMediaCodec(MediaCodec runningMediaCodec) {

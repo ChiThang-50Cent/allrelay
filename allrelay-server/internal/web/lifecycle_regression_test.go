@@ -489,3 +489,79 @@ func TestScreenEarlyFailureReturnsActionableError(t *testing.T) {
 		t.Fatalf("expected HTTP 400 Bad Request on failed stream toggle, got %d", rec.Code)
 	}
 }
+
+func TestScreenControlReconnectsAfterSocketLoss(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	accepted := make(chan net.Conn, 2)
+	go func() {
+		for {
+			peer, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			peer.Write([]byte{0xAB})
+			accepted <- peer
+		}
+	}()
+
+	ws := NewWebServer(DefaultConfig())
+	sc := ws.GetController()
+	hub := ws.Hub()
+	conn := &transport.Connection{}
+	hubGeneration := hub.BeginScreenSession()
+	sc.mu.Lock()
+	sc.connected = true
+	sc.conn = conn
+	stream := sc.streams["screen"]
+	stream.gen = 1
+	stream.hubGen = hubGeneration
+	stream.Running = true
+	sc.mu.Unlock()
+	sc.prepareScreenControlReconnect(conn, 1, hubGeneration)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sc.maintainScreenControl(ctx, conn, "127.0.0.1", listener.Addr().(*net.TCPAddr).Port-4, 1, hubGeneration, hub)
+	}()
+
+	for session := 1; session <= 2; session++ {
+		var peer net.Conn
+		select {
+		case peer = <-accepted:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("control session %d was not opened", session)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for hub.WriteControl([]byte{5}) != nil {
+			if time.Now().After(deadline) {
+				t.Fatalf("control session %d has no route", session)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		peer.SetReadDeadline(time.Now().Add(2 * time.Second))
+		got := make([]byte, 1)
+		if _, err := io.ReadFull(peer, got); err != nil || got[0] != 5 {
+			t.Fatalf("control session %d received %x, error %v", session, got, err)
+		}
+		if session == 1 {
+			peer.Close()
+		} else {
+			defer peer.Close()
+		}
+	}
+
+	cancel()
+	sc.closeScreenControl(conn, 1, hubGeneration)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("control loop did not stop with the screen session")
+	}
+}

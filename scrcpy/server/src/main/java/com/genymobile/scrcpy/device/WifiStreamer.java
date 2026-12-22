@@ -34,7 +34,10 @@ public final class WifiStreamer {
     private final boolean sendFrameMeta;
 
     // Header: [stream_id (4)] [pts+flags (8)] [packet_size (4)] = 16 bytes
-    private final ByteBuffer headerBuffer = ByteBuffer.allocate(16);
+    private static final int HEADER_SIZE = 16;
+
+    // Reused for each packet: the header and the payload must be sent by a single write, because TCP_NODELAY is enabled
+    private byte[] packetBuffer = new byte[64 * 1024];
 
     public WifiStreamer(OutputStream outputStream, Codec codec, StreamId streamId,
                         boolean sendCodecMeta, boolean sendFrameMeta) {
@@ -92,11 +95,17 @@ public final class WifiStreamer {
             }
         }
 
-        if (sendFrameMeta) {
-            writeFrameMeta(buffer.remaining(), pts, config, keyFrame);
+        int size = buffer.remaining();
+        int headerSize = sendFrameMeta ? HEADER_SIZE : 0;
+        if (packetBuffer.length < headerSize + size) {
+            packetBuffer = new byte[headerSize + size];
         }
-
-        writeFully(buffer);
+        if (sendFrameMeta) {
+            putFrameMeta(size, pts, config, keyFrame);
+        }
+        buffer.get(packetBuffer, headerSize, size);
+        outputStream.write(packetBuffer, 0, headerSize + size);
+        outputStream.flush();
     }
 
     public void writePacket(ByteBuffer codecBuffer, MediaCodec.BufferInfo bufferInfo) throws IOException {
@@ -116,7 +125,7 @@ public final class WifiStreamer {
 
     public void writeSessionMeta(int width, int height, boolean isClientResize) throws IOException {
         if (sendStreamMeta) {
-            headerBuffer.clear();
+            ByteBuffer headerBuffer = ByteBuffer.wrap(packetBuffer, 0, HEADER_SIZE);
 
             // Write stream_id (4 bytes)
             headerBuffer.putInt(streamId.getId());
@@ -130,13 +139,13 @@ public final class WifiStreamer {
             // Write width (4 bytes) and height (4 bytes)
             headerBuffer.putInt(width);
             headerBuffer.putInt(height);
-            headerBuffer.flip();
-            writeFully(headerBuffer);
+            outputStream.write(packetBuffer, 0, HEADER_SIZE);
+            outputStream.flush();
         }
     }
 
-    private void writeFrameMeta(int packetSize, long pts, boolean config, boolean keyFrame) throws IOException {
-        headerBuffer.clear();
+    private void putFrameMeta(int packetSize, long pts, boolean config, boolean keyFrame) {
+        ByteBuffer headerBuffer = ByteBuffer.wrap(packetBuffer, 0, HEADER_SIZE);
 
         // Write stream_id (4 bytes)
         headerBuffer.putInt(streamId.getId());
@@ -155,22 +164,6 @@ public final class WifiStreamer {
         headerBuffer.putLong(ptsAndFlags);
         // Write packet_size (4 bytes)
         headerBuffer.putInt(packetSize);
-        headerBuffer.flip();
-        writeFully(headerBuffer);
-    }
-
-    /**
-     * Write ByteBuffer to OutputStream.
-     */
-    private void writeFully(ByteBuffer from) throws IOException {
-        if (from.hasArray()) {
-            outputStream.write(from.array(), from.arrayOffset() + from.position(), from.remaining());
-        } else {
-            byte[] buf = new byte[from.remaining()];
-            from.get(buf);
-            outputStream.write(buf);
-        }
-        outputStream.flush();
     }
 
     private static void fixOpusConfigPacket(ByteBuffer buffer) throws IOException {

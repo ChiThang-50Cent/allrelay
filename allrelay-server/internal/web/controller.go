@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -19,7 +20,10 @@ import (
 	"github.com/allrelay/allrelay-server/internal/video"
 )
 
-const controlWriteTimeout = time.Second
+const (
+	controlWriteTimeout = time.Second
+	controlRetryDelay   = time.Second
+)
 
 // ServerController manages the actual connection to the phone
 // and provides an interface for the web UI to control it
@@ -627,7 +631,7 @@ func (sc *ServerController) launchScreenWorker(ctx context.Context, cancel conte
 	stream.hubGen = hubGeneration
 	videoConn := conn.VideoConn()
 	sc.prepareScreenControlReconnect(conn, gen, hubGeneration)
-	go sc.reconnectScreenControl(ctx, conn, host, port, gen, hubGeneration, hub)
+	go sc.maintainScreenControl(ctx, conn, host, port, gen, hubGeneration, hub)
 
 	go func() {
 		defer close(done)
@@ -675,32 +679,46 @@ func (sc *ServerController) prepareScreenControlReconnect(conn *transport.Connec
 	sc.controlMu.Unlock()
 }
 
-func (sc *ServerController) reconnectScreenControl(ctx context.Context, conn *transport.Connection, host string, port, screenGeneration int, hubGeneration uint64, hub *Hub) {
-	slog.Info("Control: opening fresh TCP session (best-effort)")
+// maintainScreenControl keeps a control session open for as long as the screen
+// session runs: without it, the screen cannot be controlled.
+func (sc *ServerController) maintainScreenControl(ctx context.Context, conn *transport.Connection, host string, port, screenGeneration int, hubGeneration uint64, hub *Hub) {
+	for sc.runScreenControl(ctx, conn, host, port, screenGeneration, hubGeneration, hub) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(controlRetryDelay):
+		}
+	}
+}
+
+// runScreenControl runs one control session until it ends. It returns false if
+// the screen session it belongs to is over.
+func (sc *ServerController) runScreenControl(ctx context.Context, conn *transport.Connection, host string, port, screenGeneration int, hubGeneration uint64, hub *Hub) bool {
+	slog.Info("Control: opening fresh TCP session")
 	sc.controlMu.Lock()
 	if sc.controlConnection != conn || sc.controlScreenGeneration != screenGeneration || sc.controlHubGeneration != hubGeneration {
 		sc.controlMu.Unlock()
-		return
+		return false
 	}
 	conn.CloseStream(protocol.StreamControl)
 	sc.controlMu.Unlock()
 
 	controlSocket, err := transport.ConnectStreamPortContext(ctx, host, uint16(port), protocol.StreamControl)
 	if err != nil {
-		slog.Warn("Control: reconnect skipped", "error", err)
-		return
+		slog.Warn("Control: connection failed", "error", err)
+		return true
 	}
 
 	sc.controlMu.Lock()
 	if sc.controlConnection != conn || sc.controlScreenGeneration != screenGeneration || sc.controlHubGeneration != hubGeneration || ctx.Err() != nil {
 		controlSocket.Close()
 		sc.controlMu.Unlock()
-		return
+		return false
 	}
 	if err := conn.InstallStream(protocol.StreamControl, controlSocket); err != nil {
 		controlSocket.Close()
 		sc.controlMu.Unlock()
-		return
+		return false
 	}
 	controlConn := conn.ControlConn()
 	sc.controlMu.Unlock()
@@ -711,7 +729,7 @@ func (sc *ServerController) reconnectScreenControl(ctx context.Context, conn *tr
 	sc.mu.RUnlock()
 	if !stillCurrent {
 		sc.closeControlConn(conn, controlConn)
-		return
+		return false
 	}
 
 	route, err := hub.RegisterControlRoute(hubGeneration, func(data []byte) error {
@@ -723,6 +741,11 @@ func (sc *ServerController) reconnectScreenControl(ctx context.Context, conn *tr
 		}
 		defer controlConn.SetWriteDeadline(time.Time{})
 		_, err := controlConn.Write(data)
+		if err != nil {
+			// A partial message may have been sent, so the session is unusable.
+			// Closing it also ends the read below, which starts a new session.
+			controlConn.Close()
+		}
 		return err
 	})
 	if err != nil {
@@ -730,6 +753,61 @@ func (sc *ServerController) reconnectScreenControl(ctx context.Context, conn *tr
 	}
 	if route == nil {
 		sc.closeControlConn(conn, controlConn)
+		return false
+	}
+
+	err = readDeviceMessages(controlConn, hub.SendClipboard)
+	slog.Info("Control: session ended", "error", err)
+	hub.ClearControlRoute(route)
+	sc.closeControlConn(conn, controlConn)
+	return true
+}
+
+// readDeviceMessages reads the scrcpy device messages sent by the phone on the
+// control socket until it is closed.
+func readDeviceMessages(r io.Reader, onClipboard func(text string)) error {
+	const (
+		typeClipboard    = 0
+		typeAckClipboard = 1
+		typeUhidOutput   = 2
+		maxClipboardSize = 1 << 18
+	)
+	reader := bufio.NewReader(r)
+	var header [4]byte
+	for {
+		messageType, err := reader.ReadByte()
+		if err != nil {
+			return err
+		}
+		switch messageType {
+		case typeClipboard:
+			if _, err := io.ReadFull(reader, header[:]); err != nil {
+				return err
+			}
+			size := binary.BigEndian.Uint32(header[:])
+			if size > maxClipboardSize {
+				return fmt.Errorf("clipboard too large: %d bytes", size)
+			}
+			text := make([]byte, size)
+			if _, err := io.ReadFull(reader, text); err != nil {
+				return err
+			}
+			onClipboard(string(text))
+		case typeAckClipboard:
+			if _, err := reader.Discard(8); err != nil {
+				return err
+			}
+		case typeUhidOutput:
+			// id (2 bytes), size (2 bytes), data
+			if _, err := io.ReadFull(reader, header[:]); err != nil {
+				return err
+			}
+			if _, err := reader.Discard(int(binary.BigEndian.Uint16(header[2:]))); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unknown device message type: %d", messageType)
+		}
 	}
 }
 

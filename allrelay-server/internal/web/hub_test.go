@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -444,19 +445,19 @@ func TestClientTeardownIdempotent(t *testing.T) {
 	defer hub.Stop()
 
 	client := &Client{
-		hub:     hub,
-		send:    make(chan []byte, 2),
-		sendBin: make(chan []byte, 2),
-		closed:  make(chan struct{}),
+		hub:        hub,
+		send:       make(chan []byte, 2),
+		sendScreen: make(chan screenMessage, 2),
+		closed:     make(chan struct{}),
 	}
 
-	// Test enqueueText and enqueueBin after closed channel
+	// Test enqueueText and enqueueScreen after closed channel
 	close(client.closed)
 	if client.enqueueText([]byte("msg")) {
 		t.Fatal("enqueueText succeeded on closed client")
 	}
-	if client.enqueueBin([]byte("data")) {
-		t.Fatal("enqueueBin succeeded on closed client")
+	if client.enqueueScreen(screenMessage{websocket.BinaryMessage, []byte("data")}) {
+		t.Fatal("enqueueScreen succeeded on closed client")
 	}
 }
 
@@ -474,7 +475,7 @@ func TestHubBroadcastOverflowDisconnection(t *testing.T) {
 			conn:       conn,
 			remoteAddr: r.RemoteAddr,
 			send:       make(chan []byte, 1),
-			sendBin:    make(chan []byte, 1),
+			sendScreen: make(chan screenMessage, 1),
 			closed:     make(chan struct{}),
 		}
 		hub.register <- client
@@ -521,5 +522,104 @@ func TestHubBroadcastOverflowDisconnection(t *testing.T) {
 	}
 	if !removed {
 		t.Fatal("client was not disconnected and removed from hub after queue overflow")
+	}
+}
+
+func addViewer(hub *Hub, queueSize int) *Client {
+	client := &Client{
+		hub:        hub,
+		send:       make(chan []byte, 8),
+		sendScreen: make(chan screenMessage, queueSize),
+		closed:     make(chan struct{}),
+	}
+	hub.mu.Lock()
+	hub.clients[client] = true
+	hub.mu.Unlock()
+	return client
+}
+
+func drainScreen(client *Client) [][]byte {
+	var messages [][]byte
+	for len(client.sendScreen) > 0 {
+		messages = append(messages, (<-client.sendScreen).data)
+	}
+	return messages
+}
+
+func TestViewerMissingAFrameRestartsFromKeyFrame(t *testing.T) {
+	hub := NewHub()
+	generation := hub.BeginScreenSession()
+	client := addViewer(hub, 4)
+	hub.AttachViewer(client)
+	drainScreen(client)
+
+	config := []byte{1, 0x67}
+	keyFrame := []byte{2, 0x65}
+	delta := []byte{0, 0x41}
+	hub.SetScreenSession(generation, 1080, 2640)
+	hub.BroadcastScreenFrame(generation, config)
+	hub.BroadcastScreenFrame(generation, keyFrame)
+	hub.BroadcastScreenFrame(generation, delta)
+	hub.BroadcastScreenFrame(generation, delta) // overflow
+	if got := drainScreen(client); len(got) != 4 {
+		t.Fatalf("queued %d messages before overflow, want 4", len(got))
+	}
+	if !client.needKey.Load() {
+		t.Fatal("overflow did not mark the client as needing a key frame")
+	}
+
+	hub.BroadcastScreenFrame(generation, delta)
+	if got := drainScreen(client); len(got) != 0 {
+		t.Fatalf("undecodable frames were sent: %x", got)
+	}
+
+	hub.BroadcastScreenFrame(generation, keyFrame)
+	hub.BroadcastScreenFrame(generation, delta)
+	got := drainScreen(client)
+	if len(got) != 4 || !bytes.Contains(got[0], []byte("screen_session")) || !equalPackets(got[1:], [][]byte{config, keyFrame, delta}) {
+		t.Fatalf("restart = %q, want session, config, key frame, delta", got)
+	}
+}
+
+func TestLateViewerRequestsKeyFrameOnceControlIsReady(t *testing.T) {
+	hub := NewHub()
+	generation := hub.BeginScreenSession()
+	hub.SetScreenSession(generation, 1080, 2640)
+	hub.BroadcastScreenFrame(generation, []byte{2, 0x65})
+	hub.BroadcastScreenFrame(generation, []byte{0, 0x41})
+
+	client := addViewer(hub, 8)
+	hub.BroadcastScreenFrame(generation, []byte{0, 0x41})
+	if len(client.sendScreen) != 0 {
+		t.Fatal("frames were sent to a client which does not display the screen")
+	}
+	hub.AttachViewer(client)
+
+	var writes [][]byte
+	if _, err := hub.RegisterControlRoute(generation, recordControlWrites(&writes)); err != nil {
+		t.Fatal(err)
+	}
+	if want := [][]byte{{10, 0}, {17}}; !equalPackets(writes, want) {
+		t.Fatalf("writes = %x, want %x", writes, want)
+	}
+}
+
+func TestReadDeviceMessages(t *testing.T) {
+	stream := []byte{1, 0, 0, 0, 0, 0, 0, 0, 5}  // clipboard ack
+	stream = append(stream, 2, 0, 1, 0, 2, 9, 9) // UHID output
+	text := "sao chép 📋"
+	stream = append(stream, 0, 0, 0, 0, byte(len(text)))
+	stream = append(stream, text...)
+
+	var got []string
+	err := readDeviceMessages(bytes.NewReader(stream), func(text string) { got = append(got, text) })
+	if err != io.EOF {
+		t.Fatalf("error = %v, want EOF", err)
+	}
+	if len(got) != 1 || got[0] != text {
+		t.Fatalf("clipboard = %q, want %q", got, text)
+	}
+	if err := readDeviceMessages(bytes.NewReader([]byte{0, 0xff, 0xff, 0xff, 0xff}), nil); err == nil || err == io.EOF {
+		t.Fatalf("oversized clipboard error = %v", err)
 	}
 }

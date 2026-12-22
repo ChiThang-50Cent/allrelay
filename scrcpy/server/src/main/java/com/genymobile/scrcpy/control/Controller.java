@@ -36,8 +36,8 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class Controller implements AsyncProcessor, VirtualDisplayListener {
@@ -75,6 +75,15 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
     // Interval between simulated user activity events
     private static final long KEEP_ACTIVE_INTERVAL_MS = 4000;
 
+    // Delay for the encoder to produce a requested key frame before restarting the capture
+    private static final long KEY_FRAME_TIMEOUT_MS = 500;
+
+    // A clipboard change notified within this delay after we set the same text is our own change
+    private static final long CLIPBOARD_ECHO_MS = 1000;
+
+    // Leave enough time for the app to read the text pasted by injectText() before restoring the user clipboard
+    private static final long CLIPBOARD_RESTORE_DELAY_MS = 500;
+
     private static final ScheduledExecutorService EXECUTOR = Executors.newSingleThreadScheduledExecutor();
     private ExecutorService startAppExecutor;
 
@@ -95,7 +104,12 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
 
     private final KeyCharacterMap charMap = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
 
-    private final AtomicBoolean isSettingClipboard = new AtomicBoolean();
+    private final Object clipboardLock = new Object();
+    private String lastSetClipboardText;
+    private long lastSetClipboardTime;
+    private String savedClipboardText;
+    private ScheduledFuture<?> clipboardRestore;
+    private android.content.ClipboardManager.OnPrimaryClipChangedListener clipboardListener;
 
     private final AtomicReference<DisplayData> displayData = new AtomicReference<>();
     private final Object displayDataAvailable = new Object(); // condition variable
@@ -107,8 +121,8 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
 
     private boolean keepDisplayPowerOff;
 
-    // Used for resetting video encoding on RESET_VIDEO message or for sending camera controls
-    private SurfaceCapture surfaceCapture;
+    // Used for requesting a key frame on RESET_VIDEO message or for sending camera controls
+    private volatile SurfaceCapture surfaceCapture;
 
     public Controller(ControlChannel controlChannel, CleanUp cleanUp, Options options) {
         this.camera = options.getVideoSource() == VideoSource.CAMERA;
@@ -144,17 +158,14 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
         if (clipboardAutosync) {
             // If control and autosync are enabled, synchronize Android clipboard to the computer automatically
             if (clipboardManager != null) {
-                clipboardManager.addPrimaryClipChangedListener(() -> {
-                    if (isSettingClipboard.get()) {
-                        // This is a notification for the change we are currently applying, ignore it
-                        return;
-                    }
+                clipboardListener = () -> {
                     String text = Device.getClipboardText();
-                    if (text != null) {
+                    if (text != null && !isOwnClipboardChange(text)) {
                         DeviceMessage msg = DeviceMessage.createClipboard(text);
                         sender.send(msg);
                     }
-                });
+                };
+                clipboardManager.addPrimaryClipChangedListener(clipboardListener);
             } else {
                 Ln.w("No clipboard manager, copy-paste between device and computer will not work");
             }
@@ -295,6 +306,10 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
 
     @Override
     public void stop() {
+        if (clipboardListener != null) {
+            ServiceManager.getClipboardManager().removePrimaryClipChangedListener(clipboardListener);
+            clipboardListener = null;
+        }
         if (keepActiveThread != null) {
             keepActiveThread.interrupt();
         }
@@ -466,7 +481,44 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
         return true;
     }
 
+    private boolean canInjectText(String text) {
+        for (char c : text.toCharArray()) {
+            String decomposed = KeyComposition.decompose(c);
+            if (charMap.getEvents(decomposed != null ? decomposed.toCharArray() : new char[]{c}) == null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Inject a text which cannot be expressed as key events (for example Vietnamese or emojis), then restore the clipboard.
+     */
+    private void injectTextByPasting(String text) {
+        synchronized (clipboardLock) {
+            boolean restorePending = clipboardRestore != null && clipboardRestore.cancel(false);
+            if (!restorePending) {
+                savedClipboardText = Device.getClipboardText();
+            }
+            setDeviceClipboardText(text);
+            // Wait until the event is finished, so that the next events are handled after the paste
+            pressReleaseKeycode(KeyEvent.KEYCODE_PASTE, Device.INJECT_MODE_WAIT_FOR_FINISH);
+            clipboardRestore = EXECUTOR.schedule(() -> {
+                synchronized (clipboardLock) {
+                    if (savedClipboardText != null) {
+                        setDeviceClipboardText(savedClipboardText);
+                    }
+                }
+            }, CLIPBOARD_RESTORE_DELAY_MS, TimeUnit.MILLISECONDS);
+        }
+    }
+
     private int injectText(String text) {
+        if (Build.VERSION.SDK_INT >= AndroidVersions.API_24_ANDROID_7_0 && !canInjectText(text)) {
+            injectTextByPasting(text);
+            return text.length();
+        }
+
         int successCount = 0;
         for (char c : text.toCharArray()) {
             if (!injectChar(c)) {
@@ -703,10 +755,30 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
         }
     }
 
+    private boolean setDeviceClipboardText(String text) {
+        synchronized (clipboardLock) {
+            lastSetClipboardText = text;
+            lastSetClipboardTime = SystemClock.uptimeMillis();
+            return Device.setClipboardText(text);
+        }
+    }
+
+    private boolean isOwnClipboardChange(String text) {
+        // The listener is called asynchronously, possibly after several changes
+        synchronized (clipboardLock) {
+            return text.equals(lastSetClipboardText) && SystemClock.uptimeMillis() - lastSetClipboardTime < CLIPBOARD_ECHO_MS;
+        }
+    }
+
     private boolean setClipboard(String text, boolean paste, long sequence) {
-        isSettingClipboard.set(true);
-        boolean ok = Device.setClipboardText(text);
-        isSettingClipboard.set(false);
+        boolean ok;
+        synchronized (clipboardLock) {
+            if (clipboardRestore != null) {
+                // The user clipboard is replaced, do not restore the old one
+                clipboardRestore.cancel(false);
+            }
+            ok = setDeviceClipboardText(text);
+        }
         if (ok) {
             Ln.i("Device clipboard set");
         }
@@ -876,9 +948,12 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
     }
 
     private void resetVideo() {
-        if (surfaceCapture != null) {
-            Ln.i("Video capture reset");
-            surfaceCapture.getCaptureControl().reset(CaptureControl.RESET_REASON_CLIENT_RESET);
+        SurfaceCapture capture = surfaceCapture;
+        CaptureControl captureControl = capture != null ? capture.getCaptureControl() : null;
+        if (captureControl != null) {
+            Ln.i("Key frame requested");
+            long token = captureControl.requestKeyFrame();
+            EXECUTOR.schedule(() -> captureControl.resetIfNoKeyFrameSince(token), KEY_FRAME_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         }
     }
 

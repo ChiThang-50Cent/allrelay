@@ -269,6 +269,9 @@ public class WifiSurfaceEncoder implements AsyncProcessor {
 
                     ByteBuffer codecBuffer = codec.getOutputBuffer(outputBufferId);
                     streamer.writePacket(codecBuffer, bufferInfo);
+                    if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
+                        captureControl.onKeyFrame();
+                    }
                 }
             } finally {
                 if (outputBufferId >= 0) {

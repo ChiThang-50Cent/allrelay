@@ -10,6 +10,8 @@
     <main class="remote-popup-shell">
         <section class="remote-popup-screen" id="screenPanel">
             <canvas id="screenCanvas" class="screen-canvas"></canvas>
+            <!-- Receives the keyboard: input methods only work in an editable element -->
+            <textarea id="screenInput" class="screen-input" aria-label="Phone keyboard input" autocomplete="off" autocapitalize="off" spellcheck="false" tabindex="-1"></textarea>
             <div class="screen-placeholder remote-popup-placeholder" id="screenPlaceholder">
                 <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
                     <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/>
