@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-23 — v0.2.25
+
+### Changed
+- Text typed on the PC is inserted by a keyboard included in the Android app instead of being pasted, so it no longer goes through the phone clipboard or its history. It is selected when you start typing in the remote window, and the previous keyboard comes back when the window is closed.
+
+### Fixed
+- Characters typed with Shift at the beginning of a word, such as `(`, `@` or `?`, are no longer lost when an input method is enabled on the PC.
+- Holding Shift with the arrow keys selects text right after typing a word.
+
+### Packaging
+- Debian and Android versions advanced to `0.2.25` with Android `versionCode` 10. Both packages must be updated together.
+
 ## 2026-12-23 — v0.2.24
 
 ### Fixed

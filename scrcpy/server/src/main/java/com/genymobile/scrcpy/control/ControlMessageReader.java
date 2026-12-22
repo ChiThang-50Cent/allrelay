@@ -62,6 +62,8 @@ public class ControlMessageReader {
                 return parseCameraSetTorch();
             case ControlMessage.TYPE_RESIZE_DISPLAY:
                 return parseResizeDisplay();
+            case ControlMessage.TYPE_EDIT_TEXT:
+                return parseEditText();
             default:
                 throw new ControlProtocolException("Unknown event type: " + type);
         }
@@ -104,6 +106,12 @@ public class ControlMessageReader {
     private ControlMessage parseInjectText() throws IOException {
         String text = parseString();
         return ControlMessage.createInjectText(text);
+    }
+
+    private ControlMessage parseEditText() throws IOException {
+        int deleteCount = dis.readInt();
+        String text = parseString();
+        return ControlMessage.createEditText(deleteCount, text);
     }
 
     private ControlMessage parseInjectTouchEvent() throws IOException {

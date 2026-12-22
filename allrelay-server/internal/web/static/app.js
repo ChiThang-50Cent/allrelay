@@ -1246,24 +1246,14 @@ function sendScreenInputChanges() {
     while (common < before.length && common < after.length && before[common] === after[common]) {
         common++;
     }
-    for (let i = common; i < before.length; i++) {
-        sendKeyPress(ANDROID_KEYCODE_DEL);
-    }
+    const removed = before.slice(common).join('');
     const added = after.slice(common).join('');
-    if (added) {
-        sendText(added);
+    if (removed || added) {
+        sendControlPacket(buildEditTextControlMessage(removed.length, added));
     }
     screenInputText = text;
     if (!screenInputComposing && after.length > SCREEN_INPUT_MAX_LENGTH && /\s$/.test(text)) {
         resetScreenInput();
-    }
-}
-
-function sendText(text) {
-    if (new TextEncoder().encode(text).length <= SCRCPY_INJECT_TEXT_MAX_LENGTH) {
-        sendControlPacket(buildTextControlMessage(text));
-    } else {
-        sendControlPacket(buildSetClipboardControlMessage(text, true));
     }
 }
 
@@ -1274,10 +1264,10 @@ function isPasteShortcut(e) {
 
 function handleScreenKeyDown(e) {
     if (!screenActive) return;
+    updateModifierKeyState(e, true);
     // The key is handled by the input method.
     if (e.isComposing || e.keyCode === 229) return;
     focusScreenInput();
-    updateModifierKeyState(e, true);
 
     // Let the browser fire the paste event, which provides the local clipboard.
     if (isPasteShortcut(e)) {
@@ -1289,9 +1279,11 @@ function handleScreenKeyDown(e) {
 
     const keycode = mapBrowserKeyToAndroid(e);
     if (keycode == null) return;
-    e.preventDefault();
     if (!isModifierKey(e)) {
+        // If it was called for Shift, the browser would drop the next character when an input method is enabled.
+        e.preventDefault();
         resetScreenInput();
+        pressMissingModifiers(e);
     }
     phoneKeysDown.set(e.code, keycode);
     sendControlPacket(buildKeyControlMessage({
@@ -1300,6 +1292,22 @@ function handleScreenKeyDown(e) {
         repeat: e.repeat ? 1 : 0,
         metaState: getAndroidMetaState(e),
     }));
+}
+
+// A modifier pressed during a composition was only sent to the input method, but the
+// phone needs it to select text for example.
+function pressMissingModifiers(e) {
+    for (const code of modifierKeysDown) {
+        if (phoneKeysDown.has(code)) continue;
+        const keycode = mapBrowserKeyToAndroid({ code });
+        if (keycode == null) continue;
+        phoneKeysDown.set(code, keycode);
+        sendControlPacket(buildKeyControlMessage({
+            action: ANDROID_KEY_ACTION_DOWN,
+            keycode,
+            metaState: getAndroidMetaState(e),
+        }));
+    }
 }
 
 function handleScreenKeyUp(e) {
@@ -1568,14 +1576,13 @@ function fitPopupToVideo(width, height) {
 }
 
 const SCRCPY_CONTROL_TYPE_KEYCODE = 0;
-const SCRCPY_CONTROL_TYPE_TEXT = 1;
 const SCRCPY_CONTROL_TYPE_TOUCH = 2;
 const SCRCPY_CONTROL_TYPE_SCROLL = 3;
 const SCRCPY_CONTROL_TYPE_SET_CLIPBOARD = 9;
 const SCRCPY_CONTROL_TYPE_SET_DISPLAY_POWER = 10;
 // The AllRelay daemon only restarts the encoder if it cannot produce a key frame.
 const SCRCPY_CONTROL_TYPE_RESET_VIDEO = 17;
-const SCRCPY_INJECT_TEXT_MAX_LENGTH = 300;
+const ALLRELAY_CONTROL_TYPE_EDIT_TEXT = 100;
 const SCRCPY_CLIPBOARD_TEXT_MAX_LENGTH = (1 << 18) - 14;
 const SCREEN_INPUT_MAX_LENGTH = 200;
 const ANDROID_KEYCODE_HOME = 3;
@@ -1679,15 +1686,16 @@ function buildKeyControlMessage({ action, keycode, repeat = 0, metaState = 0 }) 
     return data;
 }
 
-function buildTextControlMessage(text) {
-    const encoder = new TextEncoder();
-    const encoded = encoder.encode(truncateUTF8(text, SCRCPY_INJECT_TEXT_MAX_LENGTH));
-    const data = new Uint8Array(1 + 4 + encoded.length);
-    const view = new DataView(data.buffer);
-    view.setUint8(0, SCRCPY_CONTROL_TYPE_TEXT);
-    view.setUint32(1, encoded.length, false);
-    data.set(encoded, 5);
-    return data;
+// Replaces the last characters (in UTF-16 code units) by the text
+function buildEditTextControlMessage(deleteCount, text) {
+    const bytes = new TextEncoder().encode(text);
+    const packet = new Uint8Array(9 + bytes.length);
+    const view = new DataView(packet.buffer);
+    packet[0] = ALLRELAY_CONTROL_TYPE_EDIT_TEXT;
+    view.setUint32(1, deleteCount);
+    view.setUint32(5, bytes.length);
+    packet.set(bytes, 9);
+    return packet;
 }
 
 function buildSetClipboardControlMessage(text, paste = false) {

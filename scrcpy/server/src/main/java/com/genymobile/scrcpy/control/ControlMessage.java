@@ -30,6 +30,9 @@ public final class ControlMessage {
     public static final int TYPE_CAMERA_ZOOM_OUT = 20;
     public static final int TYPE_RESIZE_DISPLAY = 21;
 
+    // AllRelay messages
+    public static final int TYPE_EDIT_TEXT = 100;
+
     public static final long SEQUENCE_INVALID = 0;
 
     public static final int COPY_KEY_NONE = 0;
@@ -59,6 +62,7 @@ public final class ControlMessage {
     private int productId;
     private int width;
     private int height;
+    private int deleteCount;
 
     private ControlMessage() {
     }
@@ -76,6 +80,14 @@ public final class ControlMessage {
     public static ControlMessage createInjectText(String text) {
         ControlMessage msg = new ControlMessage();
         msg.type = TYPE_INJECT_TEXT;
+        msg.text = text;
+        return msg;
+    }
+
+    public static ControlMessage createEditText(int deleteCount, String text) {
+        ControlMessage msg = new ControlMessage();
+        msg.type = TYPE_EDIT_TEXT;
+        msg.deleteCount = deleteCount;
         msg.text = text;
         return msg;
     }
@@ -189,6 +201,10 @@ public final class ControlMessage {
 
     public int getType() {
         return type;
+    }
+
+    public int getDeleteCount() {
+        return deleteCount;
     }
 
     public String getText() {

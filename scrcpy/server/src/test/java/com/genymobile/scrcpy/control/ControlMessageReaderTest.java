@@ -563,4 +563,22 @@ public class ControlMessageReaderTest {
             // expected
         }
     }
+
+    @Test
+    public void testParseEditText() throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        DataOutputStream dos = new DataOutputStream(bos);
+        byte[] text = "ế 🎉".getBytes(StandardCharsets.UTF_8);
+        dos.writeByte(ControlMessage.TYPE_EDIT_TEXT);
+        dos.writeInt(2);
+        dos.writeInt(text.length);
+        dos.write(text);
+
+        ControlMessageReader reader = new ControlMessageReader(new ByteArrayInputStream(bos.toByteArray()));
+
+        ControlMessage event = reader.read();
+        Assert.assertEquals(ControlMessage.TYPE_EDIT_TEXT, event.getType());
+        Assert.assertEquals(2, event.getDeleteCount());
+        Assert.assertEquals("ế 🎉", event.getText());
+    }
 }

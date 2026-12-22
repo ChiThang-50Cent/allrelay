@@ -36,6 +36,25 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <service
+            android:name=".PcKeyboardService"
+            android:exported="true"
+            android:label="@string/pc_keyboard"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/pc_keyboard" />
+        </service>
+
+        <!-- Only accepts the daemon, which runs as shell -->
+        <provider
+            android:name=".PcKeyboardService$Provider"
+            android:authorities="com.allrelay.app.keyboard"
+            android:exported="true" />
+
         <receiver
             android:name=".AppUpdatedReceiver"
             android:exported="false">

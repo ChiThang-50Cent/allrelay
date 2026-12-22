@@ -36,7 +36,6 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -81,9 +80,6 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
     // A clipboard change notified within this delay after we set the same text is our own change
     private static final long CLIPBOARD_ECHO_MS = 1000;
 
-    // Leave enough time for the app to read the text pasted by injectText() before restoring the user clipboard
-    private static final long CLIPBOARD_RESTORE_DELAY_MS = 500;
-
     private static final ScheduledExecutorService EXECUTOR = Executors.newSingleThreadScheduledExecutor();
     private ExecutorService startAppExecutor;
 
@@ -91,6 +87,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
     private Thread keepActiveThread;
 
     private UhidManager uhidManager;
+    private final PcKeyboard pcKeyboard = new PcKeyboard();
 
     private final boolean camera;
     private final int displayId;
@@ -107,8 +104,6 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
     private final Object clipboardLock = new Object();
     private String lastSetClipboardText;
     private long lastSetClipboardTime;
-    private String savedClipboardText;
-    private ScheduledFuture<?> clipboardRestore;
     private android.content.ClipboardManager.OnPrimaryClipChangedListener clipboardListener;
 
     private final AtomicReference<DisplayData> displayData = new AtomicReference<>();
@@ -295,6 +290,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
                 if (uhidManager != null) {
                     uhidManager.closeAll();
                 }
+                pcKeyboard.close();
                 listener.onTerminated(true);
             }
         }, "control-recv");
@@ -368,6 +364,11 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
                 case ControlMessage.TYPE_INJECT_TEXT:
                     if (supportsInputEvents) {
                         injectText(msg.getText());
+                    }
+                    return true;
+                case ControlMessage.TYPE_EDIT_TEXT:
+                    if (supportsInputEvents) {
+                        editText(msg.getDeleteCount(), msg.getText());
                     }
                     return true;
                 case ControlMessage.TYPE_INJECT_TOUCH_EVENT:
@@ -459,7 +460,26 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
             assert displayId != Device.DISPLAY_ID_NONE;
             scheduleDisplayPowerOff(displayId);
         }
-        return injectKeyEvent(action, keycode, repeat, metaState, Device.INJECT_MODE_ASYNC);
+        // The keyboard edits the text without going through the input events queue, so the key must be handled before the next edit
+        int injectMode = pcKeyboard.isActive() ? Device.INJECT_MODE_WAIT_FOR_FINISH : Device.INJECT_MODE_ASYNC;
+        return injectKeyEvent(action, keycode, repeat, metaState, injectMode);
+    }
+
+    /**
+     * Replace the {@code deleteCount} characters before the cursor by {@code text}.
+     */
+    private void editText(int deleteCount, String text) {
+        if (pcKeyboard.edit(deleteCount, text)) {
+            return;
+        }
+        // No text field (a game or a terminal for example): send keys
+        for (int i = 0; i < deleteCount; ++i) {
+            pressReleaseKeycode(KeyEvent.KEYCODE_DEL, Device.INJECT_MODE_WAIT_FOR_FINISH);
+        }
+        // Some of them (terminals) still accept from the keyboard the characters which do not exist as keys
+        if (deleteCount == 0 || !pcKeyboard.edit(0, text)) {
+            injectText(text);
+        }
     }
 
     private boolean injectChar(char c) {
@@ -481,44 +501,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
         return true;
     }
 
-    private boolean canInjectText(String text) {
-        for (char c : text.toCharArray()) {
-            String decomposed = KeyComposition.decompose(c);
-            if (charMap.getEvents(decomposed != null ? decomposed.toCharArray() : new char[]{c}) == null) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /**
-     * Inject a text which cannot be expressed as key events (for example Vietnamese or emojis), then restore the clipboard.
-     */
-    private void injectTextByPasting(String text) {
-        synchronized (clipboardLock) {
-            boolean restorePending = clipboardRestore != null && clipboardRestore.cancel(false);
-            if (!restorePending) {
-                savedClipboardText = Device.getClipboardText();
-            }
-            setDeviceClipboardText(text);
-            // Wait until the event is finished, so that the next events are handled after the paste
-            pressReleaseKeycode(KeyEvent.KEYCODE_PASTE, Device.INJECT_MODE_WAIT_FOR_FINISH);
-            clipboardRestore = EXECUTOR.schedule(() -> {
-                synchronized (clipboardLock) {
-                    if (savedClipboardText != null) {
-                        setDeviceClipboardText(savedClipboardText);
-                    }
-                }
-            }, CLIPBOARD_RESTORE_DELAY_MS, TimeUnit.MILLISECONDS);
-        }
-    }
-
     private int injectText(String text) {
-        if (Build.VERSION.SDK_INT >= AndroidVersions.API_24_ANDROID_7_0 && !canInjectText(text)) {
-            injectTextByPasting(text);
-            return text.length();
-        }
-
         int successCount = 0;
         for (char c : text.toCharArray()) {
             if (!injectChar(c)) {
@@ -773,10 +756,6 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
     private boolean setClipboard(String text, boolean paste, long sequence) {
         boolean ok;
         synchronized (clipboardLock) {
-            if (clipboardRestore != null) {
-                // The user clipboard is replaced, do not restore the old one
-                clipboardRestore.cancel(false);
-            }
             ok = setDeviceClipboardText(text);
         }
         if (ok) {
