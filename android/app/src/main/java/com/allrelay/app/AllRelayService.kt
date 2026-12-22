@@ -478,6 +478,9 @@ class AllRelayService : Service() {
             else -> AdbLeaseRestoreAction.RESTORE
         }
 
+        fun isAdbEnabled(context: Context): Boolean =
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(PREF_ADB_ENABLED, false)
+
         fun ensureRunning(context: Context) {
             val intent = Intent(context, AllRelayService::class.java)
             ContextCompat.startForegroundService(context, intent)

@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -176,6 +178,49 @@ func (s *Scanner) Scan() ([]Phone, error) {
 		"took", time.Since(start).Round(time.Millisecond))
 
 	return s.List(), nil
+}
+
+// probeWaits is how long Probe waits for a reply after each query. UDP on Wi-Fi
+// is lossy, so a single lost packet must not look like a stopped phone.
+var probeWaits = []time.Duration{300 * time.Millisecond, 500 * time.Millisecond, 1200 * time.Millisecond}
+
+// Probe asks a single phone to identify itself. It fails if AllRelay is not
+// running on it, or if it is not reachable.
+func Probe(ctx context.Context, ip string) (Phone, error) {
+	return probe(ctx, ip, beaconPort)
+}
+
+func probe(ctx context.Context, ip string, port int) (Phone, error) {
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "udp4", net.JoinHostPort(ip, strconv.Itoa(port)))
+	if err != nil {
+		return Phone{}, fmt.Errorf("probe %s: %w", ip, err)
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+
+	buf := make([]byte, 512)
+	for _, wait := range probeWaits {
+		if _, err = conn.Write([]byte(queryStr)); err != nil {
+			break
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(wait))
+		var n int
+		n, err = conn.Read(buf)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			continue
+		}
+		if err != nil {
+			break
+		}
+		var beacon Beacon
+		if err = json.Unmarshal(buf[:n], &beacon); err != nil {
+			break
+		}
+		return Phone{Name: beacon.Name, IP: ip, Port: beacon.Port}, nil
+	}
+	return Phone{}, fmt.Errorf("probe %s: %w", ip, err)
 }
 
 // List returns all discovered phones.

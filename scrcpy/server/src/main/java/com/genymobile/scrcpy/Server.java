@@ -29,6 +29,7 @@ import com.genymobile.scrcpy.model.StreamId;
 import com.genymobile.scrcpy.opengl.OpenGLRunner;
 import com.genymobile.scrcpy.util.Ln;
 import com.genymobile.scrcpy.util.LogUtils;
+import com.genymobile.scrcpy.util.Settings;
 
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -637,6 +638,19 @@ public final class Server {
 
     private static final String DISCOVERY_QUERY = "\"query\":\"allrelay\"";
 
+    /** Return the name the user gave to the phone, as displayed for Bluetooth or hotspot. */
+    private static String getPhoneName() {
+        try {
+            String name = Settings.getValue(Settings.TABLE_GLOBAL, "device_name");
+            if (name != null && !name.trim().isEmpty()) {
+                return name.trim();
+            }
+        } catch (Exception e) {
+            Ln.w("Discovery: could not read the phone name", e);
+        }
+        return android.os.Build.MODEL;
+    }
+
     /** UDP discovery responder — listens for queries, responds with phone info. */
     private static void startUdpResponder(int port) {
         new Thread(() -> {
@@ -647,7 +661,8 @@ public final class Server {
                 socket.setBroadcast(true);
                 socket.bind(new java.net.InetSocketAddress(5009));
                 byte[] buf = new byte[256];
-                byte[] data = ("{\"name\":\"AllRelay\",\"port\":" + port + "}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                byte[] data = new org.json.JSONObject().put("name", getPhoneName()).put("port", port).toString()
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
                 Ln.i("Discovery: UDP responder on port 5009");
                 while (true) {
                     try {

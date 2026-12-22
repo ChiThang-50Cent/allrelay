@@ -371,7 +371,7 @@ object RootDaemonManager {
                 val packet = DatagramPacket(response, response.size)
                 socket.receive(packet)
                 String(packet.data, 0, packet.length, StandardCharsets.UTF_8)
-                    .contains("\"name\":\"AllRelay\"")
+                    .contains("\"port\":")
             }
         } catch (_: Exception) {
             false

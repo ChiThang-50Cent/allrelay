@@ -1,0 +1,250 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <LinearLayout
+        android:id="@+id/homePanel"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:padding="24dp">
+
+          <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical">
+
+                <TextView
+                    style="@style/Title"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:accessibilityHeading="true"
+                    android:text="@string/app_name" />
+
+                <ImageButton
+                    android:id="@+id/settingsButton"
+                    style="@style/IconButton"
+                    android:contentDescription="@string/settings"
+                    android:src="@drawable/ic_settings" />
+            </LinearLayout>
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="2" />
+
+            <FrameLayout
+                android:layout_width="240dp"
+                android:layout_height="240dp">
+
+                <ImageButton
+                    android:id="@+id/powerButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="@drawable/power_button"
+                    android:contentDescription="@string/turn_on"
+                    android:scaleType="center"
+                    android:src="@drawable/ic_power"
+                    android:tint="@color/power_icon" />
+
+                <com.google.android.material.progressindicator.CircularProgressIndicator
+                    android:id="@+id/progress"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:indeterminate="true"
+                    app:indicatorColor="@color/accent"
+                    app:indicatorInset="0dp"
+                    app:indicatorSize="204dp"
+                    app:trackCornerRadius="2dp"
+                    app:trackThickness="4dp" />
+            </FrameLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:accessibilityLiveRegion="polite"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/stateText"
+                    style="@style/Title"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:text="@string/state_checking"
+                    android:textSize="28sp" />
+
+                <TextView
+                    android:id="@+id/stateDetail"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:gravity="center"
+                    android:maxLines="6"
+                    android:minLines="2"
+                    android:textColor="@color/text_muted"
+                    android:textSize="16sp" />
+            </LinearLayout>
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="3" />
+
+            <TextView
+                android:id="@+id/addressText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="@color/text_muted"
+                android:textIsSelectable="true"
+                android:textSize="16sp"
+                tools:text="192.168.1.24" />
+        </LinearLayout>
+
+        <ScrollView
+            android:id="@+id/settingsPanel"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="24dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical">
+
+                <ImageButton
+                    style="@style/IconButton"
+                    android:contentDescription="@string/back"
+                    android:onClick="onBackClick"
+                    android:src="@drawable/ic_back" />
+
+                <TextView
+                    style="@style/Title"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="16dp"
+                    android:accessibilityHeading="true"
+                    android:text="@string/settings" />
+            </LinearLayout>
+
+            <LinearLayout
+                style="@style/List"
+                android:layout_marginTop="28dp">
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/cameraSwitch"
+                    style="@style/Row.Switch"
+                    android:text="@string/allow_camera" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/micSwitch"
+                    style="@style/Row.Switch"
+                    android:text="@string/allow_mic" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="20dp"
+                android:layout_marginTop="10dp"
+                android:text="@string/allow_hint"
+                android:textColor="@color/text_muted"
+                android:textSize="14sp" />
+
+            <LinearLayout
+                style="@style/List"
+                android:layout_marginTop="24dp">
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/adbSwitch"
+                    style="@style/Row.Switch"
+                    android:text="@string/wireless_adb" />
+
+                <TextView
+                    android:id="@+id/restartButton"
+                    style="@style/Row"
+                    android:text="@string/restart" />
+
+                <TextView
+                    android:id="@+id/logButton"
+                    style="@style/Row"
+                    android:drawableEnd="@drawable/ic_forward"
+                    android:drawableTint="@color/text_muted"
+                    android:text="@string/view_log" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/settingsError"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="20dp"
+                android:layout_marginTop="12dp"
+                android:accessibilityLiveRegion="assertive"
+                android:textColor="@color/error"
+                android:textSize="14sp" />
+        </LinearLayout>
+    </ScrollView>
+
+    <LinearLayout
+        android:id="@+id/logPanel"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:padding="24dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical">
+
+            <ImageButton
+                style="@style/IconButton"
+                android:contentDescription="@string/back"
+                android:onClick="onBackClick"
+                android:src="@drawable/ic_back" />
+
+            <TextView
+                style="@style/Title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="16dp"
+                android:accessibilityHeading="true"
+                android:text="@string/log" />
+        </LinearLayout>
+
+        <ScrollView
+            android:id="@+id/logScroll"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginTop="28dp"
+            android:layout_weight="1"
+            android:background="@drawable/list"
+            android:clipToOutline="true">
+
+            <TextView
+                android:id="@+id/logText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:padding="16dp"
+                android:textIsSelectable="true"
+                android:textSize="12sp" />
+        </ScrollView>
+    </LinearLayout>
+</FrameLayout>

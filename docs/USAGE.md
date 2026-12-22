@@ -26,14 +26,16 @@ Output:
 
 ## Android (Phone)
 
-Install `bin/allrelay-app-debug.apk`, open it, and tap **Start**. The app launches the daemon with the selected stream toggles.
-If an older AllRelay Magisk module is installed, remove it in **Magisk → Modules** and reboot before using the APK. This removes the former boot-time daemon; after reboot, open the APK and tap **Start**.
+Install `bin/allrelay-app-debug.apk`, open it, and tap the power button to start or stop the daemon.
+If an older AllRelay Magisk module is installed, remove it in **Magisk → Modules** and reboot before using the APK. This removes the former boot-time daemon; after reboot, open the APK and tap the power button.
 
-- **Start** — launches the daemon if not running
-- **Stop** — kills the daemon
-- **Restart** — stop then start
+The settings of the app contain:
 
-Root access is required only while the app starts or stops the `app_process` daemon, or when it changes wireless ADB settings. After reboot, open the app and tap **Start** again; the daemon does not auto-start.
+- **Camera**, **Microphone** — whether the PC may use them. A change restarts the daemon.
+- **Wireless ADB** — turns ADB over Wi-Fi on or off
+- **Restart AllRelay**, **View log**
+
+Root access is required only while the app starts or stops the `app_process` daemon, or when it changes wireless ADB settings. After reboot, open the app and tap the power button again; the daemon does not auto-start.
 
 ---
 
@@ -64,18 +66,18 @@ The dashboard binds to `127.0.0.1` on an automatically selected port. Use the UR
 
 ### Typical flow
 
-1. Click **Scan** to find the phone via UDP subnet scan
-2. Or enter the phone IP manually
-3. Click **Connect**
-4. Toggle streams independently:
-   - **Screen** → opens the remote popup
+1. Click **Connect** next to the phone. The dashboard searches the network automatically; if the phone is not listed, enter its IP address.
+2. Turn streams on or off independently:
+   - **Open screen** → opens the remote popup
    - **Camera** → exposes the phone camera on Linux via `v4l2loopback`
-   - **Mic** → exposes the phone mic as a Linux audio input
+   - **Microphone** → exposes the phone mic as a Linux audio input
    - **Speaker** → plays PC audio on the phone
 
-Stream controls are unavailable until a phone connection succeeds. Failed starts leave the stream inactive and report the API error. The connected phone's name/IP remains visible after refreshing the dashboard.
+Click the phone name to disconnect or to choose another phone. Wireless ADB, the phone address and the stream bitrates are in the settings (top right).
 
-Latency values are estimates, not measured end-to-end capture/playback latency.
+If the phone stops responding for about 10 seconds, the dashboard says so and offers to connect again.
+
+Stream controls are unavailable until a phone connection succeeds. Failed starts leave the stream inactive and report the API error. The connected phone's name/IP remains visible after refreshing the dashboard.
 
 Screen ON keeps the popup open while the stream starts. Refreshing or navigating the popup does not stop mirroring; closing it stops only Screen while other streams continue.
 

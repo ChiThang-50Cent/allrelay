@@ -42,6 +42,8 @@ type PhoneDevice struct {
 	Ports     []int     `json:"ports"`
 	Connected bool      `json:"connected"`
 	LastSeen  time.Time `json:"lastSeen"`
+	// AllRelay does not answer on the connected phone anymore.
+	Unresponsive bool `json:"unresponsive,omitempty"`
 }
 
 // StreamStatus represents the status of a stream
@@ -79,6 +81,10 @@ type WebServer struct {
 	adbMonitorID     uint64
 	// Serializes ADB connections and disconnections. Taken before mu.
 	adbCommandMu sync.Mutex
+
+	phoneMonitorCancel context.CancelFunc
+	probePhone         func(ctx context.Context, ip string) (discovery.Phone, error)
+	phoneProbeInterval time.Duration
 }
 
 // NewWebServer creates a new web server instance
@@ -91,6 +97,10 @@ func NewWebServer(config ServerConfig) *WebServer {
 		phones:  make(map[string]*PhoneDevice),
 		hub:     hub,
 		scanner: discovery.NewScanner(),
+
+		probePhone:         discovery.Probe,
+		phoneProbeInterval: phoneProbeInterval,
+
 		currentConn: &ConnectionStatus{
 			Streams: []StreamStatus{
 				{Name: "screen", Port: 5000},
@@ -540,7 +550,9 @@ func (ws *WebServer) SetConnectionStatus(connected bool, phone *PhoneDevice) {
 		if p, ok := ws.phones[phone.ID]; ok {
 			p.Connected = connected
 		}
+		ws.startPhoneMonitorLocked(phone.IP)
 	} else {
+		ws.stopPhoneMonitorLocked()
 		if ws.currentConn.Phone != nil {
 			ws.currentConn.Phone.Connected = false
 		}

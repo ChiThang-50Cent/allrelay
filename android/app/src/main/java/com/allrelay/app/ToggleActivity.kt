@@ -1,59 +1,94 @@
 package com.allrelay.app
 
 import android.app.Activity
-import android.graphics.Color
-import android.graphics.Typeface
 import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.util.TypedValue
-import android.view.Gravity
-import android.widget.Button
-import android.widget.LinearLayout
+import android.view.View
+import android.widget.ImageButton
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.google.android.material.materialswitch.MaterialSwitch
 import java.util.concurrent.Executors
 
 class ToggleActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var isTransitioning = false
+    private val prefs by lazy { getSharedPreferences(PREFS_NAME, MODE_PRIVATE) }
 
-    private lateinit var statusText: TextView
-    private lateinit var ipText: TextView
-    private lateinit var rootText: TextView
-    private lateinit var portsText: TextView
+    private var isTransitioning = false
+    private var isRunning = false
+
+    // Kept until the next action, because the periodic refresh only knows whether the daemon answers
+    private var failure: Failure? = null
+
+    private lateinit var homePanel: View
+    private lateinit var settingsPanel: View
+    private lateinit var logPanel: View
+    private lateinit var powerButton: ImageButton
+    private lateinit var progress: View
+    private lateinit var stateText: TextView
+    private lateinit var stateDetail: TextView
+    private lateinit var addressText: TextView
+    private lateinit var cameraSwitch: MaterialSwitch
+    private lateinit var micSwitch: MaterialSwitch
+    private lateinit var adbSwitch: MaterialSwitch
+    private lateinit var restartButton: TextView
+    private lateinit var settingsError: TextView
+    private lateinit var logScroll: ScrollView
     private lateinit var logText: TextView
-    private lateinit var screenSwitch: Switch
-    private lateinit var cameraSwitch: Switch
-    private lateinit var micSwitch: Switch
-    private lateinit var speakerSwitch: Switch
-    private lateinit var startButton: Button
-    private lateinit var restartButton: Button
-    private lateinit var stopButton: Button
-    private lateinit var refreshButton: Button
-    private lateinit var adbStatusText: TextView
-    private lateinit var adbEnableButton: Button
-    private lateinit var adbDisableButton: Button
-    private lateinit var adbRefreshButton: Button
+
+    private class Failure(val title: Int, val detail: String)
 
     private val rootFreeStatusRefresh = object : Runnable {
         override fun run() {
-            updateIp()
+            updateAddress()
             refreshStatusWithoutRoot()
             mainHandler.postDelayed(this, 2_500)
         }
     }
 
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AllRelayService.ensureRunning(this)
-        setContentView(createLayout())
-        updateIp()
-        rootText.text = "Root: Tap Refresh to check"
+
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        setContentView(R.layout.activity_toggle)
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.root)) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+
+        homePanel = findViewById(R.id.homePanel)
+        settingsPanel = findViewById(R.id.settingsPanel)
+        logPanel = findViewById(R.id.logPanel)
+        powerButton = findViewById(R.id.powerButton)
+        progress = findViewById(R.id.progress)
+        stateText = findViewById(R.id.stateText)
+        stateDetail = findViewById(R.id.stateDetail)
+        addressText = findViewById(R.id.addressText)
+        cameraSwitch = findViewById(R.id.cameraSwitch)
+        micSwitch = findViewById(R.id.micSwitch)
+        adbSwitch = findViewById(R.id.adbSwitch)
+        restartButton = findViewById(R.id.restartButton)
+        settingsError = findViewById(R.id.settingsError)
+        logScroll = findViewById(R.id.logScroll)
+        logText = findViewById(R.id.logText)
+
+        powerButton.setOnClickListener { if (isRunning) stopDaemon() else startDaemon() }
+        findViewById<View>(R.id.settingsButton).setOnClickListener { openSettings() }
+        cameraSwitch.isChecked = prefs.getBoolean(PREF_ALLOW_CAMERA, true)
+        micSwitch.isChecked = prefs.getBoolean(PREF_ALLOW_MIC, true)
+        cameraSwitch.setOnClickListener { onPermissionChanged() }
+        micSwitch.setOnClickListener { onPermissionChanged() }
+        adbSwitch.setOnClickListener { setAdbEnabled(adbSwitch.isChecked) }
+        restartButton.setOnClickListener { restartDaemon() }
+        findViewById<View>(R.id.logButton).setOnClickListener { openLog() }
     }
 
     override fun onResume() {
@@ -66,197 +101,116 @@ class ToggleActivity : Activity() {
         super.onPause()
     }
 
-
     override fun onDestroy() {
         super.onDestroy()
         executor.shutdownNow()
         mainHandler.removeCallbacks(rootFreeStatusRefresh)
     }
 
-    private fun createLayout(): ScrollView {
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#101826"))
-        }
-
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(48, 48, 48, 48)
-        }
-        scroll.addView(layout)
-
-        layout.addView(TextView(this).apply {
-            text = "AllRelay"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, 0, 0, 12)
-        })
-
-        layout.addView(TextView(this).apply {
-            text = "Tap once to start Android daemon for Wi‑Fi discovery"
-            setTextColor(Color.parseColor("#9fb3c8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, 0, 0, 24)
-        })
-
-        statusText = infoLine(layout, "Status", "Ready")
-        rootText = infoLine(layout, "Root", "Unknown")
-        ipText = infoLine(layout, "Phone", "Detecting Wi‑Fi IP...")
-        portsText = infoLine(layout, "Ports", "-")
-
-        layout.addView(sectionTitle("Streams"))
-        screenSwitch = createStreamToggle("Screen + control daemons (:5000, :5004)", true)
-        cameraSwitch = createStreamToggle("Camera daemon (:5001)", true)
-        micSwitch = createStreamToggle("Mic daemon (:5002)", true)
-        speakerSwitch = createStreamToggle("Speaker daemon (:5003)", true)
-        layout.addView(screenSwitch)
-        layout.addView(cameraSwitch)
-        layout.addView(micSwitch)
-        layout.addView(speakerSwitch)
-
-        val row1 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, 36, 0, 12)
-        }
-        startButton = actionButton("Start") { startDaemon() }
-        restartButton = actionButton("Restart") { restartDaemon() }
-        row1.addView(startButton)
-        row1.addView(restartButton)
-        layout.addView(row1)
-
-        val row2 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-        stopButton = actionButton("Stop") { stopDaemon() }
-        refreshButton = actionButton("Refresh") { refreshStatus() }
-        row2.addView(stopButton)
-        row2.addView(refreshButton)
-        layout.addView(row2)
-
-        layout.addView(sectionTitle("Daemon log"))
-        logText = TextView(this).apply {
-            setTextColor(Color.parseColor("#b8c7d9"))
-            setBackgroundColor(Color.parseColor("#0b1220"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Typeface.MONOSPACE
-            setPadding(24, 24, 24, 24)
-            text = "<loading>"
-        }
-        layout.addView(logText)
-
-        layout.addView(sectionTitle("Wireless ADB"))
-        adbStatusText = infoLine(layout, "ADB", "Tap Refresh to check")
-        val adbRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, 12, 0, 12)
-        }
-        adbEnableButton = actionButton("Enable ADB") { enableAdb() }
-        adbDisableButton = actionButton("Disable ADB") { disableAdb() }
-        adbRefreshButton = actionButton("Refresh") { refreshAdbStatus() }
-        adbRow.addView(adbEnableButton)
-        adbRow.addView(adbDisableButton)
-        adbRow.addView(adbRefreshButton)
-        layout.addView(adbRow)
-
-        return scroll
-    }
-
-    private fun infoLine(parent: LinearLayout, label: String, initial: String): TextView {
-        val view = TextView(this).apply {
-            text = "$label: $initial"
-            setTextColor(Color.parseColor("#dbe7f3"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setPadding(0, 0, 0, 10)
-        }
-        parent.addView(view)
-        return view
-    }
-
-    private fun sectionTitle(text: String): TextView {
-        return TextView(this).apply {
-            this.text = text
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, 28, 0, 14)
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        when {
+            logPanel.visibility == View.VISIBLE -> showPanel(settingsPanel)
+            settingsPanel.visibility == View.VISIBLE -> showPanel(homePanel)
+            else -> @Suppress("DEPRECATION") super.onBackPressed()
         }
     }
 
-    private fun createStreamToggle(text: String, checked: Boolean): Switch {
-        return Switch(this).apply {
-            this.text = text
-            isChecked = checked
-            setTextColor(Color.parseColor("#e6eef8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            setPadding(18, 24, 18, 24)
-            setBackgroundColor(Color.parseColor("#162235"))
-            val params = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            )
-            params.setMargins(0, 0, 0, 12)
-            layoutParams = params
+    @Suppress("UNUSED_PARAMETER", "DEPRECATION")
+    fun onBackClick(view: View) = onBackPressed()
+
+    private fun showPanel(panel: View) {
+        for (other in listOf(homePanel, settingsPanel, logPanel)) {
+            other.visibility = if (other === panel) View.VISIBLE else View.GONE
         }
     }
 
-    private fun actionButton(label: String, onClick: () -> Unit): Button {
-        return Button(this).apply {
-            text = label
-            setOnClickListener { onClick() }
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#e94560"))
-            val params = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            params.setMargins(10, 0, 10, 0)
-            layoutParams = params
+    private fun openSettings() {
+        settingsError.text = ""
+        // Read the state known by the service: asking the system would request root.
+        adbSwitch.isChecked = AllRelayService.isAdbEnabled(this)
+        showPanel(settingsPanel)
+    }
+
+    private fun openLog() {
+        showPanel(logPanel)
+        logText.setText(R.string.log_loading)
+        executor.execute {
+            val log = RootDaemonManager.status().logTail
+            mainHandler.post {
+                logText.text = log.ifBlank { getString(R.string.log_empty) }
+                logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
+            }
         }
     }
 
-    private fun currentConfig(): RootDaemonManager.Config {
-        return RootDaemonManager.Config(
-            screen = screenSwitch.isChecked,
-            camera = cameraSwitch.isChecked,
-            mic = micSwitch.isChecked,
-            speaker = speakerSwitch.isChecked,
-        )
-    }
+    private fun currentConfig() = RootDaemonManager.Config(
+        screen = true,
+        camera = cameraSwitch.isChecked,
+        mic = micSwitch.isChecked,
+        speaker = true,
+    )
 
     private fun startDaemon() {
-        runAction("Starting daemon...") {
-            RootDaemonManager.start(this, currentConfig())
+        val config = currentConfig()
+        runAction(R.string.state_starting, R.string.state_start_failed) {
+            RootDaemonManager.start(this, config).also { requireStarted(config, it) }
         }
     }
 
     private fun restartDaemon() {
-        runAction("Restarting daemon...") {
-            RootDaemonManager.restart(this, currentConfig())
+        val config = currentConfig()
+        restartButton.setText(R.string.restarting)
+        runAction(R.string.restarting, R.string.state_start_failed) {
+            RootDaemonManager.restart(this, config).also { requireStarted(config, it) }
         }
     }
 
     private fun stopDaemon() {
-        runAction("Stopping daemon...") {
-            RootDaemonManager.stop()
+        runAction(R.string.state_stopping, R.string.state_stop_failed) {
+            RootDaemonManager.stop().also { check(!it.running) { it.message } }
         }
     }
 
-    private fun refreshStatus(showBusy: Boolean = true) {
+    private fun onPermissionChanged() {
+        prefs.edit()
+            .putBoolean(PREF_ALLOW_CAMERA, cameraSwitch.isChecked)
+            .putBoolean(PREF_ALLOW_MIC, micSwitch.isChecked)
+            .apply()
+        if (isRunning) {
+            restartDaemon()
+        }
+    }
+
+    private fun requireStarted(config: RootDaemonManager.Config, status: RootDaemonManager.Status) {
+        check(status.running && status.ports.containsAll(config.expectedPorts())) { status.message }
+    }
+
+    private fun runAction(busyText: Int, failureTitle: Int, action: () -> Unit) {
         if (isTransitioning) {
             return
         }
-        if (showBusy) {
-            statusText.text = "Status: Refreshing..."
-        }
+        isTransitioning = true
+        failure = null
+        stateText.setText(busyText)
+        stateDetail.text = ""
+        settingsError.text = ""
+        updateControls()
         executor.execute {
-            val rooted = RootDaemonManager.hasRoot()
-            val status = RootDaemonManager.status(currentConfig(), rooted)
+            val result = try {
+                check(RootDaemonManager.hasRoot()) { getString(R.string.root_needed) }
+                action()
+                null
+            } catch (e: Exception) {
+                Failure(failureTitle, e.message ?: e.javaClass.simpleName)
+            }
+            val running = RootDaemonManager.statusWithoutRoot().running
             mainHandler.post {
-                if (isTransitioning) return@post
-                rootText.text = "Root: ${if (rooted) "OK" else "Unavailable"}"
-                renderStatus(status)
+                isTransitioning = false
+                failure = result
+                settingsError.text = result?.detail.orEmpty()
+                restartButton.setText(R.string.restart)
+                renderState(running)
             }
         }
     }
@@ -266,133 +220,75 @@ class ToggleActivity : Activity() {
             return
         }
         executor.execute {
-            val status = RootDaemonManager.statusWithoutRoot()
+            val running = RootDaemonManager.statusWithoutRoot().running
             mainHandler.post {
                 if (!isTransitioning) {
-                    renderRootFreeStatus(status)
+                    renderState(running)
                 }
             }
         }
     }
 
-    private fun runAction(busyText: String, action: () -> RootDaemonManager.Status) {
-        isTransitioning = true
-        statusText.text = "Status: $busyText"
-        setButtonsEnabled(false)
-        executor.execute {
-            val result = try {
-                action()
-            } catch (e: Exception) {
-                RootDaemonManager.Status(
-                    running = false,
-                    pid = null,
-                    ports = emptySet(),
-                    message = e.message ?: e.javaClass.simpleName,
-                    logTail = "<no log>",
-                )
+    private fun renderState(running: Boolean) {
+        isRunning = running
+        val failure = failure
+        when {
+            failure != null -> {
+                stateText.setText(failure.title)
+                stateDetail.text = failure.detail
             }
+            running -> {
+                stateText.setText(R.string.state_on)
+                stateDetail.setText(R.string.state_on_detail)
+            }
+            else -> {
+                stateText.setText(R.string.state_off)
+                stateDetail.setText(R.string.state_off_detail)
+            }
+        }
+        updateControls()
+    }
+
+    private fun updateControls() {
+        powerButton.isActivated = isRunning && !isTransitioning
+        powerButton.isEnabled = !isTransitioning
+        powerButton.contentDescription = getString(if (isRunning) R.string.turn_off else R.string.turn_on)
+        progress.visibility = if (isTransitioning) View.VISIBLE else View.GONE
+        for (view in listOf(cameraSwitch, micSwitch, adbSwitch, restartButton)) {
+            view.isEnabled = !isTransitioning
+        }
+    }
+
+    private fun setAdbEnabled(enabled: Boolean) {
+        adbSwitch.isEnabled = false
+        settingsError.text = ""
+        executor.execute {
+            val status = if (enabled) RootDaemonManager.enableWirelessAdb() else RootDaemonManager.disableWirelessAdb()
+            AllRelayService.syncAdbStatus(this, status)
             mainHandler.post {
-                isTransitioning = false
-                renderStatus(result)
-                setButtonsEnabled(true)
+                adbSwitch.isEnabled = !isTransitioning
+                adbSwitch.isChecked = status.enabled
+                if (status.enabled != enabled) {
+                    settingsError.text = getString(R.string.adb_failed, status.message)
+                }
             }
         }
     }
 
-    private fun renderStatus(status: RootDaemonManager.Status) {
-        val state = if (status.running) "RUNNING" else "STOPPED"
-        val pidText = status.pid?.let { " | pid $it" } ?: ""
-        statusText.text = "Status: $state$pidText — ${status.message}"
-        portsText.text = "Ports: ${status.ports.sorted().joinToString(", ").ifBlank { "-" }}"
-        logText.text = status.logTail
-        stopButton.isEnabled = status.running
-    }
-
-    private fun renderRootFreeStatus(status: RootDaemonManager.Status) {
-        val state = if (status.running) "REACHABLE" else "UNKNOWN"
-        statusText.text = "Status: $state — ${status.message}"
-        portsText.text = if (status.running) {
-            "Ports: unavailable without root; Tap Refresh"
+    @Suppress("DEPRECATION")
+    private fun updateAddress() {
+        val wifiManager = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+        val ip = wifiManager.connectionInfo.ipAddress
+        addressText.text = if (ip == 0) {
+            getString(R.string.no_wifi)
         } else {
-            "Ports: unknown; Tap Refresh"
-        }
-        stopButton.isEnabled = status.running
-    }
-
-    private fun setButtonsEnabled(enabled: Boolean) {
-        startButton.isEnabled = enabled
-        restartButton.isEnabled = enabled
-        refreshButton.isEnabled = enabled
-        stopButton.isEnabled = enabled
-        adbEnableButton.isEnabled = enabled
-        adbDisableButton.isEnabled = enabled
-        adbRefreshButton.isEnabled = enabled
-    }
-
-    private fun enableAdb() {
-        adbEnableButton.isEnabled = false
-        adbDisableButton.isEnabled = false
-        adbStatusText.text = "ADB: Enabling..."
-        executor.execute {
-            val status = RootDaemonManager.enableWirelessAdb()
-            AllRelayService.syncAdbStatus(this, status)
-            mainHandler.post {
-                renderAdbStatus(status)
-                adbEnableButton.isEnabled = true
-                adbDisableButton.isEnabled = true
-            }
+            "${ip and 0xff}.${ip shr 8 and 0xff}.${ip shr 16 and 0xff}.${ip shr 24 and 0xff}"
         }
     }
 
-    private fun disableAdb() {
-        adbEnableButton.isEnabled = false
-        adbDisableButton.isEnabled = false
-        adbStatusText.text = "ADB: Disabling..."
-        executor.execute {
-            val status = RootDaemonManager.disableWirelessAdb()
-            AllRelayService.syncAdbStatus(this, status)
-            mainHandler.post {
-                renderAdbStatus(status)
-                adbEnableButton.isEnabled = true
-                adbDisableButton.isEnabled = true
-            }
-        }
-    }
-
-    private fun refreshAdbStatus(showBusy: Boolean = true) {
-        if (showBusy) adbStatusText.text = "ADB: Checking..."
-        executor.execute {
-            val status = RootDaemonManager.wirelessAdbStatus()
-            AllRelayService.syncAdbStatus(this, status)
-            mainHandler.post {
-                renderAdbStatus(status)
-            }
-        }
-    }
-
-    private fun renderAdbStatus(status: RootDaemonManager.WirelessAdbStatus) {
-        val state = when {
-            status.listening -> "LISTENING on port ${status.port}"
-            status.enabled -> "ENABLED (not listening)"
-            else -> "DISABLED"
-        }
-        adbStatusText.text = "ADB: $state — ${status.message}"
-    }
-
-    private fun updateIp() {
-        ipText.text = try {
-            val wifiManager = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
-            val ip = wifiManager.connectionInfo.ipAddress
-            val ipString = String.format(
-                "%d.%d.%d.%d",
-                ip and 0xff,
-                ip shr 8 and 0xff,
-                ip shr 16 and 0xff,
-                ip shr 24 and 0xff,
-            )
-            "Phone: $ipString (base port 5000, control API 5008, discovery UDP 5009)"
-        } catch (e: Exception) {
-            "Phone: Wi‑Fi IP unavailable"
-        }
+    companion object {
+        private const val PREFS_NAME = "allrelay_ui"
+        private const val PREF_ALLOW_CAMERA = "allow_camera"
+        private const val PREF_ALLOW_MIC = "allow_mic"
     }
 }

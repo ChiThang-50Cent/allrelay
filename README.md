@@ -18,7 +18,7 @@ AllRelay streams media directly over Wi‑Fi between Android and Ubuntu. The Ubu
 
 ### Android
 - Forked scrcpy server, launched only by the **AllRelay Android app**
-- After reboot, open the app and tap **Start** to launch the daemon
+- After reboot, open the app and tap the power button to launch the daemon
 - Streams:
   - `:5000` screen
   - `:5001` camera
@@ -91,10 +91,10 @@ For advanced settings, run `allrelay open`; it starts the backend if needed and 
 
 ### Android
 
-Install `bin/allrelay-app-debug.apk` for local testing (or a signed release APK when available), open it, and tap **Start** to launch the daemon with the selected streams.
-If an older AllRelay Magisk module is installed, remove it in **Magisk → Modules** and reboot before starting the APK daemon. This removes the former boot-time daemon; after reboot, open the APK and tap **Start**.
+Install `bin/allrelay-app-debug.apk` for local testing (or a signed release APK when available), open it, and tap the power button to launch the daemon.
+If an older AllRelay Magisk module is installed, remove it in **Magisk → Modules** and reboot before starting the APK daemon. This removes the former boot-time daemon; after reboot, open the APK and tap the power button.
 
-Root access is required only while the app starts or stops the `app_process` daemon, or when it changes wireless ADB settings. After reboot, open the app and tap **Start** again; the daemon does not auto-start.
+Root access is required only while the app starts or stops the `app_process` daemon, or when it changes wireless ADB settings. After reboot, open the app and tap the power button again; the daemon does not auto-start.
 
 ## Use
 

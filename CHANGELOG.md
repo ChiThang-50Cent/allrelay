@@ -1,5 +1,24 @@
 # Changelog
 
+## 2026-12-23 — v0.2.23
+
+### Added
+- The dashboard tells when the phone stops responding, and offers to connect again. It recovers by itself if the phone comes back.
+- The phone is listed with its own name instead of "AllRelay".
+- The Android app remembers whether the PC may use the camera and the microphone.
+- The dashboard and the Android app follow the light or dark theme of the system.
+
+### Changed
+- New dashboard: one page with the phone and large camera, microphone and speaker buttons. Connecting, wireless ADB and stream details only appear when needed, and phones are searched automatically.
+- New Android app: a single button turns AllRelay on or off. The camera, microphone, wireless ADB, restart and log are in its settings.
+- The dashboard no longer loads its font from the Internet.
+
+### Removed
+- "Enable All" and "Disable All" in the dashboard, and the screen and speaker switches in the Android app.
+
+### Packaging
+- Debian and Android versions advanced to `0.2.23` with Android `versionCode` 8.
+
 ## 2026-12-23 — v0.2.22
 
 ### Fixed

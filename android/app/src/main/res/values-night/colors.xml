@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="text">#F8FAFC</color>
+    <color name="text_muted">#B9C6D8</color>
+    <color name="glass">#2494B2DC</color>
+    <color name="glass_strong">#3D94B2DC</color>
+    <color name="line">#29C8DCFA</color>
+    <color name="error">#FCA5A5</color>
+    <color name="background">#0C1629</color>
+    <color name="background_start">#16294A</color>
+    <color name="glow_top">#804078D6</color>
+    <color name="glow_top_end">#004078D6</color>
+    <color name="glow_bottom">#4DF08C68</color>
+    <color name="glow_bottom_end">#00F08C68</color>
+</resources>

@@ -7,13 +7,11 @@ const pageMode = document.body.dataset.page || 'dashboard';
 
 // API endpoints
 const API = {
-    phones: '/api/phones',
     scan: '/api/phones/scan',
     connect: '/api/connect',
     disconnect: '/api/disconnect',
     status: '/api/status',
     toggleStream: '/api/streams/toggle',
-    metrics: '/api/streams/metrics',
     adbConnect: '/api/adb/connect',
     adbDisconnect: '/api/adb/disconnect',
     adbStatus: '/api/adb/status',
@@ -21,26 +19,10 @@ const API = {
 
 // State management
 const state = {
-    phones: [],
     connected: false,
     currentPhone: null,
-    adb: {
-        ip: '',
-        port: 5555,
-        phoneReachable: false,
-        phoneEnabled: false,
-        phoneListening: false,
-        hostConnected: false,
-        hostState: '',
-        autoDisableAtMs: 0,
-        message: 'ADB: connect to a phone first',
-    },
-    streams: [
-        { name: 'screen', port: 5000, active: false, icon: '📺', fps: 0, bitrate: 0, latency: 0, bytes: 0, frames: 0 },
-        { name: 'camera', port: 5001, active: false, icon: '📷', fps: 0, bitrate: 0, latency: 0, bytes: 0, frames: 0 },
-        { name: 'mic', port: 5002, active: false, icon: '🎤', fps: 0, bitrate: 0, latency: 0, bytes: 0, frames: 0 },
-        { name: 'speaker', port: 5003, active: false, icon: '🔊', fps: 0, bitrate: 0, latency: 0, bytes: 0, frames: 0 }
-    ],
+    adb: {},
+    streams: ['screen', 'camera', 'mic', 'speaker'].map(name => ({ name, active: false, fps: 0, bitrate: 0 })),
     ws: null,
     wsReconnectTimer: null,
     screenInitRequested: false,
@@ -56,71 +38,45 @@ const state = {
 let screenPendingSessionSize = null;
 let screenLastPopupFitKey = '';
 
+const STREAM_LABELS = {
+    screen: 'screen',
+    camera: 'camera',
+    mic: 'microphone',
+    speaker: 'speaker',
+};
+const SCAN_INTERVAL_MS = 10000;
+// Discovery may miss a phone, so keep it in the list for a few scans.
+const SCAN_MAX_MISSES = 3;
+
+// Dashboard state
+const ui = {
+    loaded: false,
+    serverDown: false,
+    view: null,
+    settingsOpen: false,
+    // Choosing a phone while another one may be connected
+    choosing: false,
+    // Last phone that stopped responding, until the user connects or chooses another one
+    lostPhone: null,
+    connectingIp: null,
+    phones: [],
+    scanning: false,
+    scanTimer: null,
+    scanError: '',
+    adbPending: null,
+    adbError: '',
+};
+
 // DOM Elements
 const elements = {};
 
 // Initialize the application
 function init() {
-    // Cache shared DOM elements
-    elements.connectionStatus = document.getElementById('connectionStatus');
-    elements.statusDot = elements.connectionStatus?.querySelector('.status-dot') || null;
-    elements.statusText = elements.connectionStatus?.querySelector('.status-text') || null;
-
-    // Dashboard-only elements
-    elements.phoneIP = document.getElementById('phoneIP');
-    elements.connectBtn = document.getElementById('connectBtn');
-    elements.scanBtn = document.getElementById('scanBtn');
-    elements.phoneList = document.getElementById('phoneList');
-    elements.streamsGrid = document.getElementById('streamsGrid');
-    elements.enableAllBtn = document.getElementById('enableAllBtn');
-    elements.disableAllBtn = document.getElementById('disableAllBtn');
-    elements.adbConnectBtn = document.getElementById('adbConnectBtn');
-    elements.adbDisconnectBtn = document.getElementById('adbDisconnectBtn');
-    elements.adbStatusText = document.getElementById('adbStatusText');
-    elements.adbIndicator = document.getElementById('adbIndicator');
-
     // Remote-only elements
     elements.remoteScreenToggleBtn = document.getElementById('remoteScreenToggleBtn');
     elements.remoteWakeBtn = document.getElementById('remoteWakeBtn');
     elements.remotePhoneStatus = document.getElementById('remotePhoneStatus');
     elements.remotePowerStatus = document.getElementById('remotePowerStatus');
-
-    // Dashboard event listeners
-    if (elements.connectBtn) {
-        elements.connectBtn.addEventListener('click', handleConnectionToggle);
-    }
-    if (elements.scanBtn) {
-        elements.scanBtn.addEventListener('click', handleScan);
-    }
-    if (elements.phoneList) {
-        elements.phoneList.addEventListener('click', handlePhoneListClick);
-    }
-    if (elements.enableAllBtn) {
-        elements.enableAllBtn.addEventListener('click', () => toggleAllStreams(true));
-    }
-    if (elements.disableAllBtn) {
-        elements.disableAllBtn.addEventListener('click', () => toggleAllStreams(false));
-    }
-    if (elements.adbConnectBtn) {
-        elements.adbConnectBtn.addEventListener('click', handleADBConnect);
-    }
-    if (elements.adbDisconnectBtn) {
-        elements.adbDisconnectBtn.addEventListener('click', handleADBDisconnect);
-    }
-    if (elements.streamsGrid) {
-        elements.streamsGrid.addEventListener('change', (e) => {
-            const toggle = e.target.closest('.stream-toggle-input');
-            if (toggle) {
-                const streamName = toggle.dataset.stream;
-                handleToggleStream(streamName, toggle.checked);
-            }
-        });
-    }
-    if (elements.phoneIP) {
-        elements.phoneIP.addEventListener('keypress', (e) => {
-            if (e.key === 'Enter') handleConnectionToggle();
-        });
-    }
 
     // Remote event listeners
     if (elements.remoteScreenToggleBtn) {
@@ -152,14 +108,10 @@ function init() {
         });
     }
 
-    // Initial render
-    renderStreams();
-    renderPhoneList();
+    if (pageMode === 'dashboard') {
+        initDashboard();
+    }
 
-    updateConnectionUI();
-
-    // Load initial discovered phones and status
-    loadDiscoveredPhones();
     loadStatus().then(loadADBStatus);
     // Connect WebSocket
     connectWebSocket();
@@ -213,6 +165,7 @@ function connectWebSocket() {
         state.ws.binaryType = 'arraybuffer';
         
         state.ws.onclose = () => {
+            loadStatus();
             // Attempt to reconnect after 3 seconds
             state.wsReconnectTimer = setTimeout(connectWebSocket, 3000);
         };
@@ -283,8 +236,7 @@ function updateStreamFromWS(streamData) {
     const stream = state.streams.find(s => s.name === streamData.name);
     if (stream) {
         Object.assign(stream, streamData);
-        renderStreams();
-        updateStatusDisplay();
+        renderDashboard();
         updateRemoteUI();
 
         // Show/hide screen viewer
@@ -390,18 +342,20 @@ async function apiCall(endpoint, method = 'GET', data = null) {
 async function loadStatus() {
     try {
         const status = await apiCall(API.status);
+        ui.serverDown = false;
         updateConnectionStatus(status);
     } catch (error) {
         console.error('Failed to load status:', error);
+        ui.serverDown = true;
+        renderDashboard();
     }
 }
 
 async function loadADBStatus() {
-    if (!state.connected) return;
+    if (pageMode !== 'dashboard' || !state.connected) return;
     try {
-        const status = await apiCall(API.adbStatus);
-        state.adb = { ...state.adb, ...status };
-        updateADBUI();
+        state.adb = await apiCall(API.adbStatus);
+        renderDashboard();
     } catch (error) {
         console.error('Failed to load ADB status:', error);
     }
@@ -409,288 +363,116 @@ async function loadADBStatus() {
 
 let connectionAction = null;
 
-async function loadDiscoveredPhones() {
-    try {
-        const phones = await apiCall(API.phones);
-        if (Array.isArray(phones)) {
-            state.phones = phones;
-            renderPhoneList();
-            if (state.connected) {
-                updateConnectionUI();
-            }
-        }
-    } catch (error) {
-        // Non-critical background load
-    }
-}
-
-async function handleConnectionToggle() {
+async function handleConnect(ip) {
     if (connectionAction) return;
-    if (state.connected) {
-        await handleDisconnect();
-    } else {
-        await handleConnect();
-    }
-}
-
-async function handleConnect(targetIp = null) {
-    if (connectionAction) return;
-    const ip = (typeof targetIp === 'string' && targetIp.trim()) ? targetIp.trim() : (elements.phoneIP?.value?.trim() || '');
-    
-    if (!ip) {
-        showError('Please enter a phone IP address');
-        return;
-    }
-
-    // Validate IP format
-    const ipRegex = /^(\d{1,3}\.){3}\d{1,3}$/;
-    if (!ipRegex.test(ip)) {
-        showError('Invalid IP address format');
-        return;
-    }
-
     connectionAction = 'connect';
-    updateConnectionUI();
+    ui.connectingIp = ip;
+    showConnectionError('');
+    renderDashboard();
 
     try {
         await apiCall(API.connect, 'POST', { ip, port: 5000 });
-        state.connected = true;
-        const matched = state.phones.find(p => p.ip === ip);
-        state.currentPhone = matched ? { ...matched, ip } : { ip, name: `Phone (${ip})` };
+        ui.choosing = false;
+        ui.lostPhone = null;
+        await loadStatus();
         void loadADBStatus();
-        showSuccess(`Connected to ${ip}`);
     } catch (error) {
-        showError(error.message || 'Failed to connect. Is the phone running AllRelay server?');
+        // The previous phone, if any, is disconnected.
+        await loadStatus();
+        showConnectionError(`Couldn't connect to ${ip}. Check that AllRelay is turned on, then try again.`);
     } finally {
         connectionAction = null;
-        updateConnectionUI();
+        ui.connectingIp = null;
+        renderDashboard();
     }
+}
+
+function showConnectionError(message) {
+    elements.findError.textContent = message;
+    elements.lostError.textContent = message;
 }
 
 async function handleDisconnect() {
     if (connectionAction) return;
     connectionAction = 'disconnect';
-    updateConnectionUI();
+    renderDashboard();
 
     try {
         await apiCall(API.disconnect, 'POST');
-        state.connected = false;
-        state.currentPhone = null;
-        if (elements.phoneIP) {
-            elements.phoneIP.value = '';
-        }
-        resetADBState();
-        showSuccess('Disconnected');
+        ui.lostPhone = null;
+        await loadStatus();
     } catch (error) {
-        showError(error.message || 'Failed to disconnect');
+        showError(`Couldn't disconnect: ${error.message}`);
     } finally {
         connectionAction = null;
-        updateConnectionUI();
+        renderDashboard();
     }
 }
 
-// scanLock prevents overlapping scans when the user spams the button.
-// UDP discovery is fragile on Wi-Fi, so subsequent clicks during an in-flight
-// scan would just collide on the socket and worsen the "must retry" symptom.
-let scanInProgress = false;
-
-async function handleScan() {
-    if (scanInProgress) return;
-    scanInProgress = true;
-    elements.scanBtn.disabled = true;
-    elements.scanBtn.innerHTML = '<span class="loading">Scanning...</span>';
-
-    // UDP discovery is lossy (Wi-Fi power-save, doze, ARP misses). One server-side
-    // scan already retransmits, but a single empty/in-error result can still be a
-    // transient miss. Retry up to SCAN_MAX_RETRIES times server-side; stop early
-    // as soon as we get at least one phone.
-    const SCAN_MAX_RETRIES = 3;
-    let lastError = null;
-    let phones = null;
-
+// Search again and again while the list is visible, so there is no button for it.
+async function scanPhones() {
+    if (ui.scanning) return;
+    clearTimeout(ui.scanTimer);
+    ui.scanTimer = null;
+    ui.scanning = true;
     try {
-        for (let attempt = 1; attempt <= SCAN_MAX_RETRIES; attempt++) {
-            try {
-                phones = await apiCall(API.scan);
-                lastError = null;
-                if (Array.isArray(phones) && phones.length > 0) {
-                    break; // found something — no need to retry
-                }
-            } catch (err) {
-                lastError = err;
-                // Hard infra failure (e.g. server can't detect subnet / can't
-                // bind UDP) — no point retrying the exact same thing 2 more
-                // times. Surface immediately.
-                break;
-            }
-            if (attempt < SCAN_MAX_RETRIES) {
-                await new Promise(r => setTimeout(r, 400));
-            }
-        }
-
-        if (lastError || phones === null) {
-            showError('Failed to scan network' + (lastError ? ': ' + (lastError.message || lastError) : ''));
-        } else {
-            state.phones = phones;
-            renderPhoneList();
-            if (phones.length === 0) {
-                showInfo('No phones found. Make sure AllRelay server is running on your phone.');
-            } else {
-                showSuccess(`Found ${phones.length} phone(s)`);
-            }
-        }
+        const found = await apiCall(API.scan, 'POST');
+        const foundIps = new Set(found.map(phone => phone.ip));
+        const missed = ui.phones
+            .filter(phone => !foundIps.has(phone.ip))
+            .map(phone => ({ ...phone, misses: (phone.misses || 0) + 1 }))
+            .filter(phone => phone.misses < SCAN_MAX_MISSES);
+        ui.phones = [...found, ...missed].sort((a, b) => a.ip.localeCompare(b.ip, undefined, { numeric: true }));
+        ui.scanError = '';
+    } catch (error) {
+        ui.scanError = "Couldn't search this network. Check that the PC is connected to Wi-Fi or Ethernet.";
     } finally {
-        scanInProgress = false;
-        elements.scanBtn.disabled = false;
-        elements.scanBtn.innerHTML = `
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <circle cx="11" cy="11" r="8"/>
-                <path d="M21 21l-4.35-4.35"/>
-            </svg>
-            Scan Network
-        `;
-    }
-}
-
-function resetADBState() {
-    state.adb = {
-        ip: '',
-        port: 5555,
-        phoneReachable: false,
-        phoneEnabled: false,
-        phoneListening: false,
-        hostConnected: false,
-        hostState: '',
-        autoDisableAtMs: 0,
-        message: 'ADB: connect to a phone first',
-    };
-}
-
-function updateADBUI() {
-    if (elements.adbConnectBtn) {
-        elements.adbConnectBtn.disabled = !state.connected;
-    }
-    if (elements.adbDisconnectBtn) {
-        elements.adbDisconnectBtn.disabled = !state.connected;
-    }
-    if (elements.adbStatusText) {
-        elements.adbStatusText.textContent = formatADBStatusText();
-    }
-    if (elements.adbIndicator) {
-        elements.adbIndicator.className = 'adb-indicator ' + getADBIndicatorClass();
-    }
-}
-
-function getADBIndicatorClass() {
-    if (!state.connected) return 'adb-idle';
-    if (state.adb.hostState === 'device') return 'adb-connected';
-    if (state.adb.hostState === 'unauthorized') return 'adb-unauthorized';
-    if (state.adb.phoneEnabled && state.adb.phoneListening) return 'adb-disconnected';
-    return 'adb-idle';
-}
-
-function formatADBStatusText() {
-    if (!state.connected) {
-        return 'ADB: connect to a phone first';
-    }
-    const parts = [];
-    if (state.adb.hostState === 'device') {
-        parts.push(`Host connected to ${state.adb.ip || state.currentPhone?.ip}:${state.adb.port || 5555}`);
-    } else if (state.adb.hostState === 'unauthorized') {
-        parts.push('Host authorization required on phone');
-    } else if (state.adb.phoneEnabled && state.adb.phoneListening) {
-        parts.push(`Phone ADB listening on port ${state.adb.port || 5555} · host not connected`);
-    } else if (state.adb.phoneEnabled) {
-        parts.push('Phone ADB enabling...');
-    } else {
-        parts.push(state.adb.message || 'ADB disabled');
-    }
-
-    if (state.adb.autoDisableAtMs) {
-        const seconds = Math.max(0, Math.round((state.adb.autoDisableAtMs - Date.now()) / 1000));
-        if (seconds > 0) {
-            const minutes = Math.ceil(seconds / 60);
-            parts.push(`auto-off in ~${minutes} min`);
+        ui.scanning = false;
+        if (isScanningNeeded()) {
+            ui.scanTimer = setTimeout(scanPhones, SCAN_INTERVAL_MS);
         }
+        renderDashboard();
     }
-
-    return parts.join(' · ');
 }
 
-async function handleADBConnect() {
-    if (!state.connected) {
-        showError('Connect to a phone first');
-        return;
+function isScanningNeeded() {
+    return ui.view === 'find' && !document.hidden;
+}
+
+function updateScanning() {
+    if (!isScanningNeeded()) {
+        clearTimeout(ui.scanTimer);
+        ui.scanTimer = null;
+    } else if (!ui.scanning && !ui.scanTimer) {
+        scanPhones();
     }
-    if (elements.adbConnectBtn) elements.adbConnectBtn.disabled = true;
+}
+
+async function handleToggleADB() {
+    if (ui.adbPending !== null) return;
+    const enable = state.adb.hostState !== 'device';
+    ui.adbPending = enable;
+    ui.adbError = '';
+    renderDashboard();
     try {
-        const status = await apiCall(API.adbConnect, 'POST');
-        state.adb = { ...state.adb, ...status };
-        updateADBUI();
-        showSuccess(state.adb.hostState === 'device' ? 'ADB connected' : (state.adb.message || 'ADB state updated'));
+        state.adb = await apiCall(enable ? API.adbConnect : API.adbDisconnect, 'POST');
     } catch (error) {
         if (error.responsePayload && typeof error.responsePayload === 'object') {
-            state.adb = { ...state.adb, ...error.responsePayload };
-            updateADBUI();
+            state.adb = error.responsePayload;
         }
-        showError(error.message || 'ADB connect failed');
+        ui.adbError = error.message;
     } finally {
-        updateADBUI();
+        ui.adbPending = null;
+        renderDashboard();
     }
 }
 
-async function handleADBDisconnect() {
-    if (!state.connected) {
-        showError('Connect to a phone first');
-        return;
-    }
-    if (elements.adbDisconnectBtn) elements.adbDisconnectBtn.disabled = true;
-    try {
-        const status = await apiCall(API.adbDisconnect, 'POST');
-        state.adb = { ...state.adb, ...status };
-        updateADBUI();
-        showSuccess('ADB disconnected');
-    } catch (error) {
-        if (error.responsePayload && typeof error.responsePayload === 'object') {
-            state.adb = { ...state.adb, ...error.responsePayload };
-            updateADBUI();
-        }
-        showError(error.message || 'ADB disconnect failed');
-    } finally {
-        updateADBUI();
-    }
-}
-
-const pendingStreamActions = new Set();
-let isBulkActionInProgress = false;
-
-function areStreamControlsDisabled() {
-    return !state.connected || isBulkActionInProgress || pendingStreamActions.size > 0;
-}
-
-function updateStreamControlsUI() {
-    const disabled = areStreamControlsDisabled();
-    if (elements.enableAllBtn) {
-        elements.enableAllBtn.disabled = disabled;
-    }
-    if (elements.disableAllBtn) {
-        elements.disableAllBtn.disabled = disabled;
-    }
-    if (elements.streamsGrid) {
-        const toggles = elements.streamsGrid.querySelectorAll('.stream-toggle-input');
-        toggles.forEach(toggle => {
-            const streamName = toggle.dataset.stream;
-            const isPending = pendingStreamActions.has(streamName);
-            toggle.disabled = disabled || isPending;
-        });
-    }
-}
+// Requested state of the streams being toggled, by name
+const pendingStreamActions = new Map();
 
 async function handleToggleStream(streamName, active) {
     if (!state.connected) {
         showError('Connect to a phone first');
-        renderStreams();
-        updateStreamControlsUI();
         return;
     }
 
@@ -700,8 +482,6 @@ async function handleToggleStream(streamName, active) {
 
     const currentStream = getStream(streamName);
     if (currentStream && Boolean(currentStream.active) === Boolean(active)) {
-        renderStreams();
-        updateStreamControlsUI();
         return;
     }
 
@@ -709,15 +489,13 @@ async function handleToggleStream(streamName, active) {
     if (pageMode === 'dashboard' && streamName === 'screen' && active) {
         popupOpened = openRemotePopup();
         if (!popupOpened) {
-            showError('Popup blocked. Please allow popups for AllRelay.');
-            renderStreams();
-            updateStreamControlsUI();
+            showError('The browser blocked the window. Allow pop-ups for this page, then try again.');
             return;
         }
     }
 
-    pendingStreamActions.add(streamName);
-    updateStreamControlsUI();
+    pendingStreamActions.set(streamName, active);
+    renderDashboard();
 
     try {
         await apiCall(API.toggleStream, 'POST', { stream: streamName, active });
@@ -726,8 +504,6 @@ async function handleToggleStream(streamName, active) {
         await loadStatus();
 
         const canonical = getStream(streamName);
-        const succeeded = canonical ? Boolean(canonical.active) === Boolean(active) : true;
-
         if (streamName === 'screen') {
             if (!canonical?.active) {
                 closeRemotePopup();
@@ -736,292 +512,304 @@ async function handleToggleStream(streamName, active) {
             }
         }
 
-        if (succeeded) {
-            showSuccess(`${streamName} ${active ? 'enabled' : 'disabled'}`);
-        } else {
-            showError(`Failed to update ${streamName}: server state does not match the request`);
+        if (canonical && Boolean(canonical.active) !== Boolean(active)) {
+            showError(`The ${STREAM_LABELS[streamName]} ${active ? 'stopped right after it started' : 'is still on'}. Try again.`);
         }
     } catch (error) {
         if (popupOpened) {
             closeRemotePopup();
         }
-        // Preserve API error details
-        const details = error.message ? error.message : 'Unknown error';
-        showError(`Failed to toggle ${streamName}: ${details}`);
-
-        // Rollback state truthfully by reading canonical status
-        try {
-            await loadStatus();
-        } catch (_) {
-            renderStreams();
+        const label = STREAM_LABELS[streamName];
+        if (active && error.message?.includes('connection refused')) {
+            showError(`The phone doesn't allow it. Check that the ${label} is turned on in the settings of AllRelay on the phone.`);
+        } else {
+            showError(`Couldn't turn ${active ? 'on' : 'off'} the ${label}: ${error.message || 'unknown error'}`);
         }
+
+        // Read back the actual state
+        await loadStatus();
     } finally {
         pendingStreamActions.delete(streamName);
-        updateStreamControlsUI();
-        renderStreams();
-        updateStatusDisplay();
+        renderDashboard();
         updateRemoteUI();
     }
 }
 
-function toggleAllStreams(active) {
-    if (!state.connected || isBulkActionInProgress || pendingStreamActions.size > 0) {
-        return;
-    }
-
-    // Bulk controls avoid duplicate same-stream actions
-    const targets = state.streams.filter(s => Boolean(s.active) !== Boolean(active) && !pendingStreamActions.has(s.name));
-    if (targets.length === 0) {
-        return;
-    }
-
-    isBulkActionInProgress = true;
-    updateStreamControlsUI();
-
-    (async () => {
-        try {
-            for (const target of targets) {
-                await handleToggleStream(target.name, active);
-            }
-        } finally {
-            isBulkActionInProgress = false;
-            updateStreamControlsUI();
-        }
-    })();
-}
-
 // ============================================
-// UI Rendering
+// Dashboard
 // ============================================
 
-function renderStreams() {
-    if (!elements.streamsGrid) return;
-    const controlsDisabled = areStreamControlsDisabled();
-    elements.streamsGrid.innerHTML = state.streams.map(stream => {
-        const displayName = stream.name.charAt(0).toUpperCase() + stream.name.slice(1);
-        const inputId = `stream-toggle-${stream.name}`;
-        const isPending = pendingStreamActions.has(stream.name);
-        const isDisabled = controlsDisabled || isPending;
-        return `
-        <div class="stream-card ${stream.active ? 'active' : 'inactive'}" data-stream="${stream.name}">
-            <div class="stream-header">
-                <div class="stream-icon">
-                    <span aria-hidden="true">${stream.icon}</span>
-                </div>
-                <label class="stream-toggle" for="${inputId}">
-                    <input type="checkbox" 
-                           id="${inputId}"
-                           name="${inputId}"
-                           class="stream-toggle-input" 
-                           data-stream="${stream.name}"
-                           aria-label="Toggle ${displayName} stream"
-                           ${stream.active ? 'checked' : ''}
-                           ${isDisabled ? 'disabled' : ''}>
-                    <span class="toggle-slider" aria-hidden="true"></span>
-                </label>
-            </div>
-            <div class="stream-name">${displayName}</div>
-            <div class="stream-port">${stream.name === 'screen' ? 'Opens popup remote window' : `Port ${stream.port}`}</div>
-            ${stream.active ? renderStreamMetrics(stream) : ''}
-        </div>
-    `;
-    }).join('');
-}
+function initDashboard() {
+    document.querySelectorAll('#dashboard [id]').forEach(element => {
+        elements[element.id] = element;
+    });
+    elements.dashboard = document.getElementById('dashboard');
+    elements.views = [...document.querySelectorAll('[data-view]')];
+    elements.phoneNames = [...document.querySelectorAll('[data-phone-name]')];
 
-function renderStreamMetrics(stream) {
-    const metrics = [];
-    
-    if (stream.fps > 0) {
-        metrics.push(`<div class="metric"><span class="metric-value">${stream.fps}</span><span class="metric-label">FPS</span></div>`);
-    }
-    
-    if (stream.bitrate > 0) {
-        let bitrateStr;
-        if (stream.bitrate >= 1_000_000) {
-            bitrateStr = `${(stream.bitrate / 1_000_000).toFixed(1)} Mbps`;
-        } else if (stream.bitrate >= 1_000) {
-            bitrateStr = `${(stream.bitrate / 1_000).toFixed(1)} kbps`;
+    elements.tiles.addEventListener('click', (e) => {
+        const tile = e.target.closest('.tile');
+        if (tile) handleToggleStream(tile.dataset.stream, !getStream(tile.dataset.stream).active);
+    });
+    elements.openScreenBtn.addEventListener('click', () => handleToggleStream('screen', !getStream('screen').active));
+
+    elements.deviceBtn.addEventListener('click', () => setDeviceMenuOpen(elements.deviceMenu.hidden));
+    elements.deviceMenu.addEventListener('click', () => setDeviceMenuOpen(false));
+    elements.findPhoneBtn.addEventListener('click', openFindView);
+    elements.disconnectBtn.addEventListener('click', handleDisconnect);
+    document.addEventListener('pointerdown', (e) => {
+        if (!e.target.closest('.device')) setDeviceMenuOpen(false);
+    });
+    elements.deviceMenu.parentElement.addEventListener('focusout', (e) => {
+        if (e.relatedTarget && !e.relatedTarget.closest('.device')) setDeviceMenuOpen(false);
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !elements.deviceMenu.hidden) {
+            setDeviceMenuOpen(false);
+            elements.deviceBtn.focus();
+        }
+    });
+
+    elements.settingsBtn.addEventListener('click', () => {
+        ui.settingsOpen = true;
+        renderDashboard();
+        void loadADBStatus();
+    });
+    document.querySelectorAll('[data-back]').forEach(button => button.addEventListener('click', () => {
+        ui.settingsOpen = false;
+        ui.choosing = false;
+        renderDashboard();
+    }));
+    elements.adbSwitch.addEventListener('click', handleToggleADB);
+
+    elements.phoneList.addEventListener('click', (e) => {
+        const button = e.target.closest('button[data-ip]');
+        if (button) handleConnect(button.dataset.ip);
+    });
+    elements.ipForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const ip = elements.phoneIP.value.trim();
+        const valid = isIPv4Address(ip);
+        elements.phoneIP.setAttribute('aria-invalid', String(!valid));
+        if (valid) {
+            handleConnect(ip);
         } else {
-            bitrateStr = `${stream.bitrate} bps`;
+            elements.findError.textContent = 'Enter an address like 192.168.1.100. It is shown in AllRelay on the phone.';
+            elements.phoneIP.focus();
         }
-        metrics.push(`<div class="metric"><span class="metric-value">${bitrateStr}</span><span class="metric-label">Bitrate</span></div>`);
-    }
-    
-    if (stream.latency > 0) {
-        metrics.push(`<div class="metric" title="Estimated latency"><span class="metric-value">${stream.latency}ms</span><span class="metric-label">Est. Latency</span></div>`);
-    }
-    
-    if (metrics.length === 0) {
-        return '<div class="stream-metrics"><div class="metric"><span class="metric-value">Active</span></div></div>';
-    }
-    
-    return `<div class="stream-metrics">${metrics.join('')}</div>`;
+    });
+    elements.phoneIP.addEventListener('input', () => {
+        elements.phoneIP.removeAttribute('aria-invalid');
+        elements.findError.textContent = '';
+    });
+    elements.reconnectBtn.addEventListener('click', () => handleConnect(ui.lostPhone.ip));
+    elements.chooseAnotherBtn.addEventListener('click', openFindView);
+
+    document.addEventListener('visibilitychange', updateScanning);
+    updateClock();
+    setInterval(updateClock, 5000);
 }
 
-function isPhoneConnected(phone) {
-    if (!state.connected || !state.currentPhone) return false;
-    const currentIp = state.currentPhone.ip?.trim();
-    if (currentIp && phone.ip && currentIp === phone.ip.trim()) {
-        return true;
-    }
-    const currentId = state.currentPhone.id?.trim();
-    if (currentId && phone.id && currentId === phone.id.trim()) {
-        return true;
-    }
-    return false;
+function openFindView() {
+    ui.choosing = true;
+    showConnectionError('');
+    renderDashboard();
 }
 
-function getBestPhoneIdentity(phone) {
-    if (!phone) return null;
-    const ip = phone.ip?.trim() || '';
-    let name = phone.name?.trim() || '';
-    if ((!name || name === `Phone (${ip})` || name === ip) && ip) {
-        const matched = state.phones.find(p => p.ip === ip && p.name && p.name !== `Phone (${ip})` && p.name !== ip);
-        if (matched) {
-            name = matched.name.trim();
-        }
-    }
-    return {
-        id: phone.id || ip,
-        ip,
-        name: name || (ip ? `Phone (${ip})` : 'Connected Phone'),
-    };
+function setDeviceMenuOpen(open) {
+    elements.deviceMenu.hidden = !open;
+    elements.deviceBtn.setAttribute('aria-expanded', String(open));
 }
 
-function formatConnectedIdentity(phone) {
-    if (!phone) return 'Connected';
-    const resolved = getBestPhoneIdentity(phone);
-    const name = resolved?.name?.trim() || '';
-    const ip = resolved?.ip?.trim() || '';
-    if (name && ip) {
-        if (name === ip || name === `Phone (${ip})`) {
-            return `Connected: ${ip}`;
-        }
-        return `Connected: ${name} (${ip})`;
-    }
-    if (name) return `Connected: ${name}`;
-    if (ip) return `Connected: ${ip}`;
-    return 'Connected';
+function isIPv4Address(text) {
+    const parts = text.split('.');
+    return parts.length === 4 && parts.every(part => /^\d{1,3}$/.test(part) && Number(part) <= 255);
 }
 
-function renderPhoneList() {
-    if (!elements.phoneList) return;
-    if (state.phones.length === 0) {
-        elements.phoneList.innerHTML = `
-            <div class="empty-state">
-                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-                    <rect x="5" y="2" width="14" height="20" rx="2" ry="2"/>
-                    <line x1="12" y1="18" x2="12.01" y2="18"/>
-                </svg>
-                <p>No phones discovered yet</p>
-                <p class="text-muted">Click "Scan Network" to find phones on your network</p>
-            </div>
-        `;
-        return;
-    }
-
-    elements.phoneList.innerHTML = state.phones.map(phone => {
-        const connected = isPhoneConnected(phone);
-        const displayName = phone.name || (phone.ip ? `Phone (${phone.ip})` : 'Phone');
-        return `
-            <div class="phone-item ${connected ? 'connected' : ''}" data-phone-id="${escapeHtml(phone.id || phone.ip)}">
-                <div class="phone-info">
-                    <div class="phone-name">${escapeHtml(displayName)}</div>
-                    <div class="phone-ip">${escapeHtml(phone.ip)}</div>
-                </div>
-                <div class="phone-actions">
-                    <button class="btn btn-sm ${connected ? 'btn-danger' : 'btn-primary'}" 
-                            data-phone-action="${connected ? 'disconnect' : 'connect'}"
-                            data-phone-ip="${escapeHtml(phone.ip)}"
-                            aria-label="${connected ? 'Disconnect' : 'Connect'} ${escapeHtml(displayName)}"
-                            ${connectionAction ? 'disabled' : ''}>
-                        ${connected ? 'Disconnect' : 'Connect'}
-                    </button>
-                </div>
-            </div>
-        `;
-    }).join('');
+function updateClock() {
+    const now = new Date();
+    elements.clockTime.textContent = now.toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit' });
+    elements.clockDate.textContent = now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
 }
 
-function handlePhoneListClick(e) {
-    const btn = e.target.closest('button[data-phone-action]');
-    if (!btn || btn.disabled) return;
-    const action = btn.dataset.phoneAction;
-    const ip = btn.dataset.phoneIp;
-    if (action === 'disconnect') {
-        handleDisconnect();
-    } else if (action === 'connect') {
-        connectToPhone(ip);
-    }
+function phoneName(phone) {
+    // Until the phone answers, the server only knows its address.
+    if (!phone?.name || phone.name.startsWith('Phone (')) return 'Android phone';
+    return phone.name;
 }
 
-function updateConnectionUI() {
-    // Update status indicator
-    if (elements.statusDot) {
-        elements.statusDot.className = `status-dot ${state.connected ? 'connected' : 'disconnected'}`;
-    }
-    if (elements.statusText) {
-        elements.statusText.textContent = state.connected 
-            ? formatConnectedIdentity(state.currentPhone) 
-            : 'Disconnected';
-    }
+function selectView() {
+    if (ui.serverDown) return 'down';
+    if (!ui.loaded) return null;
+    if (ui.choosing) return 'find';
+    if (ui.lostPhone) return 'lost';
+    if (!state.connected) return 'find';
+    return ui.settingsOpen ? 'settings' : 'phone';
+}
 
-    // Update connect button and phone IP input (dashboard only)
-    if (elements.connectBtn) {
-        elements.connectBtn.disabled = connectionAction !== null;
-        elements.connectBtn.textContent = connectionAction === 'connect'
-            ? 'Connecting...'
-            : connectionAction === 'disconnect' ? 'Disconnecting...' : state.connected ? 'Disconnect' : 'Connect';
-        elements.connectBtn.className = state.connected ? 'btn btn-danger' : 'btn btn-primary';
-    }
+function renderDashboard() {
+    if (pageMode !== 'dashboard') return;
+    const view = selectView();
+    if (!view) return;
+    elements.dashboard.hidden = false;
 
-    if (elements.phoneIP) {
-        if (state.connected) {
-            elements.phoneIP.disabled = true;
-            if (state.currentPhone?.ip) {
-                elements.phoneIP.value = state.currentPhone.ip;
-            }
-        } else {
-            elements.phoneIP.disabled = connectionAction !== null;
+    const name = phoneName(state.currentPhone || ui.lostPhone);
+    elements.phoneNames.forEach(element => { element.textContent = name; });
+
+    if (ui.view !== view) {
+        const focusInside = elements.dashboard.contains(document.activeElement);
+        elements.views.forEach(element => { element.hidden = element.dataset.view !== view; });
+        setDeviceMenuOpen(false);
+        ui.view = view;
+        if (focusInside) {
+            // The focused control is hidden now.
+            const heading = elements.views.find(element => element.dataset.view === view).querySelector('h1');
+            heading.tabIndex = -1;
+            heading.focus();
         }
     }
 
-    updateStreamControlsUI();
-    updateADBUI();
-    renderPhoneList();
+    renderPhone(view);
+    renderTiles();
+    renderSettings();
+    renderFind();
+    const connecting = connectionAction === 'connect';
+    elements.reconnectBtn.disabled = connectionAction !== null;
+    elements.reconnectBtn.textContent = connecting ? 'Connecting…' : 'Connect again';
+    elements.chooseAnotherBtn.disabled = connectionAction !== null;
+    elements.disconnectBtn.disabled = connectionAction !== null;
+    updateScanning();
+}
+
+function renderPhone(view) {
+    const screen = getStream('screen');
+    const pending = pendingStreamActions.get('screen');
+    const available = state.connected && !ui.lostPhone && view !== 'down';
+
+    elements.dashboard.dataset.phone = !available ? 'off' : screen.active ? 'open' : 'on';
+    elements.phoneMessage.textContent = available
+        ? (screen.active ? 'Showing in another window' : '')
+        : (view === 'find' && !ui.lostPhone ? 'Not connected' : 'No signal');
+    elements.openScreenBtn.setAttribute('aria-busy', String(pending !== undefined));
+    elements.openScreenText.textContent = pending !== undefined
+        ? (pending ? 'Opening…' : 'Closing…')
+        : (screen.active ? 'Close screen' : 'Open screen');
+
+    const usage = [...elements.phoneUsage.children];
+    usage.forEach(icon => icon.toggleAttribute('hidden', !getStream(icon.dataset.usage).active));
+    elements.phoneUsage.hidden = !available || usage.every(icon => icon.hasAttribute('hidden'));
+}
+
+function renderTiles() {
+    elements.tiles.querySelectorAll('.tile').forEach(tile => {
+        const { name, active } = getStream(tile.dataset.stream);
+        const pending = pendingStreamActions.get(name);
+        tile.setAttribute('aria-checked', String(Boolean(active)));
+        tile.setAttribute('aria-busy', String(pending !== undefined));
+        elements[`${name}State`].textContent = pending !== undefined
+            ? (pending ? 'Starting' : 'Stopping')
+            : (active ? 'On' : 'Off');
+    });
+    elements.speakerDescription.textContent = getStream('mic').active && getStream('speaker').active
+        ? 'Quieter while the microphone is on, to prevent echo'
+        : "Plays this PC's sound on the phone";
+}
+
+function renderSettings() {
+    const enabled = state.adb.hostState === 'device';
+    let description = 'Install and debug apps from this PC';
+    if (ui.adbPending !== null) {
+        description = ui.adbPending ? 'Connecting…' : 'Turning off…';
+    } else if (ui.adbError) {
+        description = ui.adbError;
+    } else if (state.adb.hostState === 'unauthorized') {
+        description = 'Allow this PC in the message on the phone';
+    }
+    elements.adbSwitch.setAttribute('aria-checked', String(ui.adbPending ?? enabled));
+    elements.adbSwitch.setAttribute('aria-busy', String(ui.adbPending !== null));
+    if (elements.adbDescription.textContent !== description) {
+        elements.adbDescription.textContent = description;
+    }
+    elements.phoneAddress.textContent = state.currentPhone?.ip || '';
+
+    setHTML(elements.streamStats, state.streams.filter(stream => stream.active).map(stream => {
+        const label = STREAM_LABELS[stream.name];
+        return `<div><b>${label[0].toUpperCase()}${label.slice(1)}</b><span class="muted">${formatStreamStats(stream)}</span></div>`;
+    }).join(''));
+}
+
+function formatStreamStats(stream) {
+    const stats = [];
+    if (stream.name === 'screen' && stream.fps > 0) {
+        stats.push(`${stream.fps} fps`);
+    }
+    if (stream.bitrate >= 1_000_000) {
+        stats.push(`${(stream.bitrate / 1_000_000).toFixed(1)} Mbps`);
+    } else if (stream.bitrate > 0) {
+        stats.push(`${Math.round(stream.bitrate / 1_000)} kbps`);
+    }
+    return stats.join(', ') || 'On';
+}
+
+function renderFind() {
+    elements.findBackBtn.hidden = !state.connected || Boolean(ui.lostPhone);
+    const disabled = connectionAction !== null ? 'disabled' : '';
+    setHTML(elements.phoneList, ui.phones.map(phone => {
+        const name = escapeHtml(phoneName(phone));
+        const connected = state.connected && !ui.lostPhone && state.currentPhone?.ip === phone.ip;
+        const action = connected
+            ? '<span class="muted">Connected</span>'
+            : `<button class="btn btn-primary" data-ip="${escapeHtml(phone.ip)}" aria-label="Connect to ${name}" ${disabled}>${ui.connectingIp === phone.ip ? 'Connecting…' : 'Connect'}</button>`;
+        return `<div>
+            <span class="chip"><svg class="icon" aria-hidden="true"><use href="#icon-phone"/></svg></span>
+            <span><b>${name}</b><span class="muted">${escapeHtml(phone.ip)}</span></span>
+            ${action}
+        </div>`;
+    }).join(''));
+    elements.scanStatus.textContent = ui.scanError ? '' : (ui.phones.length ? 'Looking for more phones' : 'Looking for phones');
+    if (ui.scanError && !elements.findError.textContent) {
+        elements.findError.textContent = ui.scanError;
+    } else if (!ui.scanError && elements.findError.textContent.startsWith("Couldn't search")) {
+        elements.findError.textContent = '';
+    }
+    elements.connectBtn.disabled = connectionAction !== null;
+}
+
+// Status updates are frequent: replacing identical content would lose the focus.
+function setHTML(element, html) {
+    if (element.renderedHTML !== html) {
+        element.renderedHTML = html;
+        element.innerHTML = html;
+    }
 }
 
 function updateConnectionStatus(status) {
-    const connectionChanged = status.connected !== state.connected;
+    if (status.connected && !state.connected) {
+        ui.choosing = false;
+    }
     state.connected = status.connected;
     state.currentPhone = status.phone || null;
-    if (status.adb) {
-        state.adb = {
-            ...state.adb,
-            ...status.adb,
-            message: status.adb.message || state.adb.message,
-        };
-    } else if (!state.connected) {
-        resetADBState();
+    state.adb = status.adb || {};
+    ui.loaded = true;
+    if (state.connected) {
+        ui.lostPhone = state.currentPhone?.unresponsive ? state.currentPhone : null;
     }
 
     if (!state.connected) {
         state.remoteModeLogEmitted = false;
         resetClipboardState();
         closeRemotePopup();
-        resetADBState();
+        ui.settingsOpen = false;
+        ui.adbError = '';
     }
-
-    updateConnectionUI();
 
     if (status.streams) {
         status.streams.forEach(s => {
             const stream = state.streams.find(st => st.name === s.name);
             if (stream) {
-                Object.assign(stream, s);
+                Object.assign(stream, { fps: 0, bitrate: 0 }, s);
             }
         });
-        renderStreams();
     }
 
     const screen = getStream('screen');
@@ -1032,43 +820,9 @@ function updateConnectionStatus(status) {
     if (pageMode === 'dashboard' && !screen?.active && !pendingStreamActions.has('screen')) {
         closeRemotePopup();
     }
-    updateStatusDisplay();
+    renderDashboard();
     updateRemoteUI();
     maybeApplyRemoteMode();
-}
-
-function updateStatusDisplay() {
-    const statusCards = {
-        screen: { value: 'screenStatus', meta: 'screenMeta' },
-        camera: { value: 'cameraStatus', meta: 'cameraMeta' },
-        mic: { value: 'micStatus', meta: 'micMeta' },
-        speaker: { value: 'speakerStatus', meta: 'speakerMeta' }
-    };
-
-    state.streams.forEach(stream => {
-        const card = statusCards[stream.name];
-        if (card) {
-            const valueEl = document.getElementById(card.value);
-            const metaEl = document.getElementById(card.meta);
-            
-            if (valueEl) {
-                valueEl.textContent = stream.active ? 'Active' : 'Inactive';
-                valueEl.className = `status-value ${stream.active ? 'active' : 'inactive'}`;
-            }
-            
-            if (metaEl && stream.active) {
-                if (stream.fps > 0) {
-                    metaEl.textContent = `${stream.fps} FPS`;
-                } else if (stream.bitrate > 0) {
-                    metaEl.textContent = `${stream.bitrate} kbps`;
-                } else {
-                    metaEl.textContent = 'Streaming';
-                }
-            } else if (metaEl) {
-                metaEl.textContent = '--';
-            }
-        }
-    });
 }
 
 function getStream(name) {
@@ -1223,57 +977,14 @@ function escapeHtml(text) {
     return div.innerHTML;
 }
 
-function showSuccess(message) {
-    showToast(message, 'success');
-}
-
 function showError(message) {
-    showToast(message, 'error');
-}
-
-function showInfo(message) {
-    showToast(message, 'info');
-}
-
-function showToast(message, type = 'info') {
-    // Create toast element
+    document.querySelector('.toast')?.remove();
     const toast = document.createElement('div');
-    toast.className = `toast toast-${type}`;
+    toast.className = 'toast';
+    toast.setAttribute('role', 'alert');
     toast.textContent = message;
-    
-    // Style the toast
-    Object.assign(toast.style, {
-        position: 'fixed',
-        bottom: '20px',
-        right: '20px',
-        padding: '12px 24px',
-        background: type === 'success' ? 'var(--color-success)' : 
-                   type === 'error' ? 'var(--color-danger)' : 'var(--color-primary)',
-        color: 'white',
-        borderRadius: 'var(--radius-md)',
-        boxShadow: 'var(--shadow-lg)',
-        zIndex: '1000',
-        fontSize: 'var(--font-size-sm)',
-        fontFamily: 'var(--font-family)',
-        transition: 'opacity 0.3s, transform 0.3s',
-        opacity: '0',
-        transform: 'translateY(20px)'
-    });
-    
     document.body.appendChild(toast);
-    
-    // Animate in
-    requestAnimationFrame(() => {
-        toast.style.opacity = '1';
-        toast.style.transform = 'translateY(0)';
-    });
-    
-    // Remove after 3 seconds
-    setTimeout(() => {
-        toast.style.opacity = '0';
-        toast.style.transform = 'translateY(20px)';
-        setTimeout(() => toast.remove(), 300);
-    }, 3000);
+    setTimeout(() => toast.remove(), 8000);
 }
 
 function handlePhoneClipboard(data) {
@@ -1370,17 +1081,6 @@ function handleRemotePaste(e) {
     state.lastSentClipboardText = text;
     sendControlPacket(buildSetClipboardControlMessage(text, true), { force: true });
 }
-
-async function connectToPhone(ip) {
-    if (connectionAction || !ip) return;
-    if (elements.phoneIP) {
-        elements.phoneIP.value = ip;
-    }
-    await handleConnect(ip);
-}
-
-window.connectToPhone = connectToPhone;
-window.handleDisconnect = handleDisconnect;
 
 // ============================================
 // Initialize on DOM ready

@@ -27,6 +27,7 @@ rm -rf "$DEB_DIR/usr/share/allrelay"
 mkdir -p "$DEB_DIR/usr/share/allrelay/static" "$DEB_DIR/usr/share/allrelay/templates"
 cp "$WEB_DIR/static/app.js" "$DEB_DIR/usr/share/allrelay/static/"
 cp "$WEB_DIR/static/style.css" "$DEB_DIR/usr/share/allrelay/static/"
+cp -r "$WEB_DIR/static/fonts" "$DEB_DIR/usr/share/allrelay/static/"
 cp "$WEB_DIR/templates/index.html" "$DEB_DIR/usr/share/allrelay/templates/"
 cp "$WEB_DIR/templates/remote.html" "$DEB_DIR/usr/share/allrelay/templates/"
 

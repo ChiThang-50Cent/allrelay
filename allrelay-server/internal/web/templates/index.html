@@ -3,129 +3,135 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AllRelay - Stream Dashboard</title>
+    <meta name="color-scheme" content="dark light">
+    <title>AllRelay</title>
     <link rel="stylesheet" href="/static/style.css">
-    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 </head>
 <body data-page="dashboard">
-    <div class="dashboard">
-        <!-- Header -->
-        <header class="header">
-            <div class="header-content">
-                <div class="logo">
-                    <div class="logo-icon">
-                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>
-                        </svg>
-                    </div>
-                    <h1>AllRelay</h1>
-                </div>
-                <div class="connection-status" id="connectionStatus">
-                    <span class="status-dot disconnected"></span>
-                    <span class="status-text">Disconnected</span>
-                </div>
-            </div>
-        </header>
+    <svg width="0" height="0" class="sprite" aria-hidden="true"><defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#17336B"/><stop offset=".36" stop-color="#3F74BE"/><stop offset=".56" stop-color="#E7A58F"/><stop offset=".66" stop-color="#FFD3A1"/></linearGradient>
+    <linearGradient id="r1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8390BB"/><stop offset="1" stop-color="#D0A0A0"/></linearGradient>
+    <linearGradient id="r2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4A639C"/><stop offset="1" stop-color="#7480AB"/></linearGradient>
+    <linearGradient id="r3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#26437A"/><stop offset="1" stop-color="#3A568C"/></linearGradient>
+    <linearGradient id="r4" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#10244A"/><stop offset="1" stop-color="#0A162F"/></linearGradient>
+    <symbol id="wallpaper" viewBox="0 0 200 450" preserveAspectRatio="xMidYMid slice"><rect width="200" height="450" fill="url(#sky)"/><circle cx="138" cy="248" r="21" fill="#FFF0D2"/>
+    <path fill="url(#r1)" d="M0 268 C22 250 34 238 52 246 S80 272 98 262 S130 240 150 254 S184 276 200 258 V450H0Z"/>
+    <path fill="url(#r2)" d="M0 300 C18 298 36 268 58 276 S92 318 116 306 S158 272 176 288 S194 304 200 302 V450H0Z"/>
+    <path fill="url(#r3)" d="M0 326 C26 312 44 334 66 338 S112 308 138 322 S180 350 200 330 V450H0Z"/>
+    <path fill="url(#r4)" d="M0 384 C24 356 52 352 80 372 S140 392 162 374 S190 362 200 366 V450H0Z"/></symbol>
+    <symbol id="icon-camera" viewBox="0 0 24 24"><path d="m16 13 5.2 3.5a.5.5 0 0 0 .8-.4V7.9a.5.5 0 0 0-.8-.4L16 10.500"/><rect x="2" y="6" width="14" height="12" rx="2"/></symbol>
+    <symbol id="icon-mic" viewBox="0 0 24 24"><path d="M12 19v3M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></symbol>
+    <symbol id="icon-speaker" viewBox="0 0 24 24"><path d="M11 4.700a.7.7 0 0 0-1.200-.5L6.400 7.600a1.400 1.400 0 0 1-1 .4H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.400a1.400 1.400 0 0 1 1 .4l3.400 3.400a.7.7 0 0 0 1.200-.5zM16 9a5 5 0 0 1 0 6M19.400 18.400a9 9 0 0 0 0-12.800"/></symbol>
+    <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+    <symbol id="icon-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="icon-back" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+    <symbol id="icon-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <symbol id="icon-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.500"/><path d="M11 18h2"/></symbol>
+    <symbol id="icon-open" viewBox="0 0 24 24"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+    <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.500-4.500"/></symbol>
+    </defs></svg>
 
-        <!-- Main Content -->
-        <main class="main">
-            <!-- Connection Panel -->
-            <section class="panel connection-panel">
-                <div class="panel-header">
-                    <h2>Connect to Phone</h2>
-                    <button class="btn btn-secondary" id="scanBtn">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                            <circle cx="11" cy="11" r="8"/>
-                            <path d="M21 21l-4.35-4.35"/>
-                        </svg>
-                        Scan Network
+    <main class="dashboard" id="dashboard" hidden>
+        <div class="phone">
+            <div class="phone-screen">
+                <svg class="phone-wallpaper" aria-hidden="true"><use href="#wallpaper"/></svg>
+                <div class="phone-fold"></div>
+                <div class="phone-camera"></div>
+                <div class="phone-usage" id="phoneUsage" aria-hidden="true">
+                    <svg class="icon" data-usage="camera" hidden><use href="#icon-camera"/></svg>
+                    <svg class="icon" data-usage="mic" hidden><use href="#icon-mic"/></svg>
+                    <svg class="icon" data-usage="speaker" hidden><use href="#icon-speaker"/></svg>
+                </div>
+                <div class="phone-clock" aria-hidden="true"><b id="clockTime"></b><span id="clockDate"></span></div>
+                <p class="phone-message" id="phoneMessage"></p>
+                <button class="phone-open" id="openScreenBtn"><svg class="icon" aria-hidden="true"><use href="#icon-open"/></svg><span id="openScreenText">Open screen</span></button>
+            </div>
+        </div>
+
+        <div class="side">
+            <section data-view="phone" hidden>
+                <header class="top">
+                    <div class="device">
+                        <h1><button class="device-name" id="deviceBtn" aria-expanded="false" aria-controls="deviceMenu"><span data-phone-name></span><svg class="icon" aria-hidden="true"><use href="#icon-down"/></svg></button></h1>
+                        <p class="device-status">Connected</p>
+                        <div class="menu" id="deviceMenu" hidden>
+                            <button id="currentPhoneBtn"><svg class="icon" aria-hidden="true"><use href="#icon-phone"/></svg><span data-phone-name></span><svg class="icon menu-check" aria-hidden="true"><use href="#icon-check"/></svg></button>
+                            <button id="findPhoneBtn"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>Find another phone</button>
+                            <hr>
+                            <button id="disconnectBtn"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg>Disconnect</button>
+                        </div>
+                    </div>
+                    <button class="icon-btn" id="settingsBtn" aria-label="Settings"><svg class="icon" aria-hidden="true"><use href="#icon-settings"/></svg></button>
+                </header>
+                <div class="tiles" id="tiles">
+                    <button class="tile" role="switch" aria-checked="false" data-stream="camera" aria-labelledby="cameraName cameraState" aria-describedby="cameraDescription">
+                        <span class="chip"><svg class="icon" aria-hidden="true"><use href="#icon-camera"/></svg></span>
+                        <span><b id="cameraName">Camera</b><span class="tile-description" id="cameraDescription">Webcam for this PC</span></span>
+                        <span class="tile-state" id="cameraState">Off</span>
+                    </button>
+                    <button class="tile" role="switch" aria-checked="false" data-stream="mic" aria-labelledby="micName micState" aria-describedby="micDescription">
+                        <span class="chip"><svg class="icon" aria-hidden="true"><use href="#icon-mic"/></svg></span>
+                        <span><b id="micName">Microphone</b><span class="tile-description" id="micDescription">Mic for this PC</span></span>
+                        <span class="tile-state" id="micState">Off</span>
+                    </button>
+                    <button class="tile tile-wide" role="switch" aria-checked="false" data-stream="speaker" aria-labelledby="speakerName speakerState" aria-describedby="speakerDescription">
+                        <span class="chip"><svg class="icon" aria-hidden="true"><use href="#icon-speaker"/></svg></span>
+                        <span><b id="speakerName">Speaker</b><span class="tile-description" id="speakerDescription">Plays this PC's sound on the phone</span></span>
+                        <span class="tile-state" id="speakerState">Off</span>
                     </button>
                 </div>
-                <div class="panel-body">
-                    <div class="input-group">
-                        <input type="text" id="phoneIP" placeholder="Enter phone IP address (e.g., 192.168.1.100)" class="input" aria-label="Phone IP address">
-                        <button class="btn btn-primary" id="connectBtn">Connect</button>
-                    </div>
-                    <div class="phone-list" id="phoneList">
-                        <div class="empty-state">
-                            <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-                                <rect x="5" y="2" width="14" height="20" rx="2" ry="2"/>
-                                <line x1="12" y1="18" x2="12.01" y2="18"/>
-                            </svg>
-                            <p>No phones discovered yet</p>
-                            <p class="text-muted">Click "Scan Network" to find phones on your network</p>
-                        </div>
-                    </div>
+            </section>
 
-                    <div class="feature-block">
-                        <div class="feature-block-header">
-                            <div>
-                                <h3>Wireless ADB</h3>
-                                <p class="panel-subtitle">Legacy ADB-over-Wi‑Fi on trusted local networks only</p>
-                            </div>
-                            <div class="feature-actions">
-                                <button class="btn btn-secondary" id="adbDisconnectBtn">ADB Disconnect</button>
-                                <button class="btn btn-primary" id="adbConnectBtn">ADB Connect</button>
-                            </div>
-                        </div>
-                        <div class="feature-status">
-                            <span class="adb-indicator" id="adbIndicator"></span>
-                            <span id="adbStatusText">ADB: connect to a phone first</span>
-                        </div>
-                        <div class="feature-note">Auto-disables after 15 minutes. First-time host authorization may still require approval on the phone.</div>
-                    </div>
+            <section data-view="settings" hidden>
+                <header class="view-header">
+                    <button class="icon-btn" data-back aria-label="Back"><svg class="icon" aria-hidden="true"><use href="#icon-back"/></svg></button>
+                    <h1>Settings</h1>
+                </header>
+                <div class="list">
+                    <button role="switch" aria-checked="false" id="adbSwitch" aria-labelledby="adbName" aria-describedby="adbDescription">
+                        <span><b id="adbName">Wireless ADB</b><span class="muted" id="adbDescription" aria-live="polite"></span></span>
+                        <span class="switch"></span>
+                    </button>
+                    <div><b>Phone address</b><span class="muted" id="phoneAddress"></span></div>
+                    <div class="stats" id="streamStats"></div>
                 </div>
             </section>
 
-
-            <!-- Streams Panel -->
-            <section class="panel streams-panel">
-                <div class="panel-header">
-                    <h2>Streams</h2>
-                    <div class="stream-actions">
-                        <button class="btn btn-secondary btn-sm" id="enableAllBtn" aria-label="Enable all streams" disabled>Enable All</button>
-                        <button class="btn btn-secondary btn-sm" id="disableAllBtn" aria-label="Disable all streams" disabled>Disable All</button>
+            <section data-view="find" hidden>
+                <header class="view-header">
+                    <button class="icon-btn" data-back id="findBackBtn" aria-label="Back"><svg class="icon" aria-hidden="true"><use href="#icon-back"/></svg></button>
+                    <h1>Choose your phone</h1>
+                </header>
+                <p class="lead">Turn on AllRelay on the phone and keep both devices on the same Wi-Fi.</p>
+                <div class="found" id="phoneList"></div>
+                <p class="searching" id="scanStatus"></p>
+                <form class="ip-form" id="ipForm" novalidate>
+                    <label for="phoneIP">Not listed? Enter its IP address</label>
+                    <div>
+                        <input type="text" id="phoneIP" placeholder="192.168.1.100" inputmode="decimal" autocomplete="off" spellcheck="false" aria-describedby="findError">
+                        <button class="btn" id="connectBtn">Connect</button>
                     </div>
-                </div>
-                <div class="panel-body">
-                    <div class="streams-grid" id="streamsGrid">
-                        <!-- Stream cards will be inserted here -->
-                    </div>
-                </div>
+                </form>
+                <p class="error" id="findError" role="alert"></p>
             </section>
 
-            <!-- Status Panel -->
-            <section class="panel status-panel">
-                <div class="panel-header">
-                    <h2>Status</h2>
+            <section data-view="lost" hidden>
+                <h1><span data-phone-name></span> stopped responding</h1>
+                <p class="lead">Check that the phone is on Wi-Fi and AllRelay is turned on.</p>
+                <div class="actions">
+                    <button class="btn btn-primary" id="reconnectBtn">Connect again</button>
+                    <button class="btn" id="chooseAnotherBtn">Choose another phone</button>
                 </div>
-                <div class="panel-body">
-                    <div class="status-grid">
-                        <div class="status-card">
-                            <div class="status-label">Screen</div>
-                            <div class="status-value" id="screenStatus">--</div>
-                            <div class="status-meta" id="screenMeta">0 FPS</div>
-                        </div>
-                        <div class="status-card">
-                            <div class="status-label">Camera</div>
-                            <div class="status-value" id="cameraStatus">--</div>
-                            <div class="status-meta" id="cameraMeta">0 FPS</div>
-                        </div>
-                        <div class="status-card">
-                            <div class="status-label">Mic</div>
-                            <div class="status-value" id="micStatus">--</div>
-                            <div class="status-meta" id="micMeta">0 kbps</div>
-                        </div>
-                        <div class="status-card">
-                            <div class="status-label">Speaker</div>
-                            <div class="status-value" id="speakerStatus">--</div>
-                            <div class="status-meta" id="speakerMeta">0 kbps</div>
-                        </div>
-                    </div>
-                </div>
+                <p class="error" id="lostError" role="alert"></p>
             </section>
-        </main>
-    </div>
+
+            <section data-view="down" hidden>
+                <h1>AllRelay stopped on this PC</h1>
+                <p class="lead">Open AllRelay again from your apps. It opens a new page, so you can close this one.</p>
+            </section>
+        </div>
+    </main>
 
     <script src="/static/app.js"></script>
 </body>
