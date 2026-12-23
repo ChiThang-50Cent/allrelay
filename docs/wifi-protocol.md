@@ -1,209 +1,156 @@
 # AllRelay Wi-Fi Protocol
 
-> Protocol version: 1  
-> Date: 2026-08-23
-> Scope: current Wi‑Fi transport (multi-stream over raw TCP with 16-byte header, browser screen viewer, camera, mic, and speaker streams)
+The phone daemon listens and the PC connects. Each stream has its own TCP connection, so it can start, stop or fail without the others. There is no authentication and no encryption: use it on a trusted network.
 
----
+All integers are big-endian.
 
-## Overview
+## Ports
 
-AllRelay uses raw TCP sockets for Wi-Fi transport.
-Each stream uses a separate TCP port, allowing independent connections for video,
-audio, and control.
+| Port | Use | Direction |
+|---|---|---|
+| 5000 | Screen, H.264 | phone → PC |
+| 5001 | Camera, H.264 | phone → PC |
+| 5002 | Microphone, Opus | phone → PC |
+| 5003 | Speaker, Opus | PC → phone |
+| 5004 | Control | both |
+| 5008 | HTTP server of the Android app: health and wireless ADB | PC → phone |
+| 5009/udp | Discovery | both |
 
-### Port Allocation
+The phone only listens on the ports of the streams allowed in the settings of the app. Each port serves one client at a time; the next one waits for its handshake.
 
-| Stream  | Port Offset | Port (default) | Stream ID | Direction     |
-|---------|------------|----------------|-----------|---------------|
-| Video   | +0         | 5000           | 0x00000001 (SCREEN) | Android → PC  |
-| Camera  | +1         | 5001           | 0x00000002 (CAMERA) | Android → PC  |
-| Mic     | +2         | 5002           | 0x00000003 (MIC)    | Android → PC  |
-| Speaker | +3         | 5003           | 0x00000004 (SPEAKER)| PC → Android  |
-| Control | +4         | 5004           | —                    | Bidirectional |
+## Discovery
 
----
+The PC sends `{"query":"allrelay"}` to UDP port 5009 of the addresses of its subnet. The phone answers to the source port:
 
-## Connection Sequence
-
-### Phase 1: Handshake (per socket)
-
-```
-┌──────┐                         ┌────────┐
-│ PC   │                         │ Phone  │
-│client│                         │ server │
-└──┬───┘                         └───┬────┘
-   │  TCP connect                    │
-   │ ──────────────────────────────> │
-   │                                 │ accept()
-   │                                 │ write dummy byte (0xAB, 1 byte)
-   │ <────────────────────────────── │
-   │  read 1 byte (connection check) │
-   │                                 │
+```json
+{"name": "Galaxy Z Flip3 5G", "port": 5000}
 ```
 
-Each socket does a TCP connect + 1-byte health check. The server sends `0xAB`
-immediately after accepting the connection. If the dummy byte arrives, the
-connection is alive. If not, the client retries (up to 100 attempts, 200ms apart).
+`port` is the port of the screen; the other streams use the next ones. The PC sends the same query to the connected phone to know whether it still responds.
 
-### Phase 2: Device Metadata
+## Connection
 
-```
-   │                                 │ sendDeviceMeta()
-   │  64 bytes: device name (UTF-8)  │
-   │ <────────────────────────────── │
-   │                                 │
-```
+1. The PC opens a TCP connection, with a timeout of 5 seconds.
+2. The phone sends the byte `0xAB` once the stream is ready to start. For the screen, this is after a folded phone is switched to its opened state.
+3. The PC waits up to 15 seconds for this byte. It makes up to 5 attempts (microphone, speaker) or 8 attempts (screen, camera, control), and waits 0.5 s longer after each failure.
 
-The server writes exactly 64 bytes to the **first** connected socket (typically
-video). The bytes are the UTF-8 device name (e.g. "SM-F711B"), null-padded to 64.
+`POST /api/connect` only opens the speaker. The other streams are opened when they are turned on. The control connection follows the screen: it is opened with it, and opened again every second if it is lost.
 
-The client reads these 64 bytes via `device_read_info()` before starting any
-stream processing.
+### Lost connections
 
-### Phase 3: AllRelay Packets (16-byte header)
+A stream ends when one side closes its socket. To detect a PC which disappeared without closing it, the phone closes a connection after 10 seconds without an answer from the PC:
 
-After the device name, ALL data is wrapped in the AllRelay 16-byte packet format.
-This includes codec configuration, session metadata, and media frames.
+- `SO_SNDTIMEO` and `TCP_USER_TIMEOUT` limit the time without progress when there is data to send.
+- TCP keepalive (every 5 seconds) checks the connection when there is nothing to send, which is the normal state of the speaker and the control.
 
-**Codec configuration** (`writeVideoHeader` / `writeAudioHeader`):
+It takes longer, about 20 seconds, when the phone sleeps, because the timers of the kernel are suspended.
 
-```
-   │  16-byte header + 4-byte codec ID  │
-   │ <───────────────────────────────── │
-```
+The PC has no timeout for reading the media, since a static screen sends nothing.
 
-The codec ID (e.g., `h264`, `opus`) is sent as a config packet:
-- `stream_id`: the stream identifier
-- `flags`: `PACKET_FLAG_CONFIG` (bit 62)
-- `packet_size`: 4 (the codec ID length)
-- Payload: 4-byte big-endian codec ID
+## Media packets
 
-**Session metadata** (video resolution/rotation changes):
+After the handshake, the media streams are a sequence of packets with a 16-byte header:
 
-Layout within the 16-byte header:
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | Stream id: 1 screen, 2 camera, 3 microphone, 4 speaker |
+| 4 | 8 | Flags and presentation time in microseconds |
+| 12 | 4 | Payload size, at most 16 MiB |
 
-| Offset | Size | Field                       |
-|--------|------|-----------------------------|
-| 0      | 4    | `stream_id`                 |
-| 4      | 4    | `flags` (session bit 63 in MSB) |
-| 8      | 4    | `width`                     |
-| 12     | 4    | `height`                    |
+| Flag | Meaning |
+|---|---|
+| Bit 63 | Session packet, see below |
+| Bit 62 | Codec configuration. The time is 0. |
+| Bit 61 | Key frame |
 
-> **Note:** Session packets have a different header layout than media packets.
-> Bytes 8-11 contain `width` and bytes 12-15 contain `height` — NOT `pts_and_flags`
-> and `payload_size`. The payload size for session packets is always 0.
+A session packet gives the size of the video. It has no payload and another layout:
 
-**Media frames**:
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | Stream id |
+| 4 | 4 | Flags (`0x80000000`) |
+| 8 | 4 | Width |
+| 12 | 4 | Height |
 
-| Offset | Size | Field                       |
-|--------|------|-----------------------------|
-| 0      | 4    | `stream_id` (big-endian u32) |
-| 4      | 8    | `pts + flags` (big-endian u64) |
-| 12     | 4    | `packet_size` (big-endian u32) |
+### Screen and camera
 
-Flags (in `pts_and_flags`):
-- Bit 63 (`PACKET_FLAG_SESSION`): session metadata
-- Bit 62 (`PACKET_FLAG_CONFIG`): codec configuration
-- Bit 61 (`PACKET_FLAG_KEY_FRAME`): key frame
+1. Codec id: a packet without any flag, whose payload is `h264`
+2. Session packet, sent again each time the size changes (rotation for example)
+3. Codec configuration (SPS and PPS), after each session packet
+4. Frames, as H.264 access units in Annex B format
 
----
+Start of a screen stream of 384×1080:
 
-## Complete Wire Format (per socket)
-
-### Video port (5000) — Screen stream
-
-```
-Byte offset  Content
-───────────  ──────────────────────────────────────
-0            Dummy byte (0xAB)
-1-64         Device name (UTF-8, null-padded to 64)
-65+          AllRelay 16-byte header packets (config → session → frames)
+```text
+AB                                                   handshake
+00000001 0000000000000000 00000004 68323634          codec id, "h264"
+00000001 80000000 00000180 00000438                  session, 384×1080
+00000001 4000000000000000 <size>   <SPS, PPS>        configuration
+00000001 2<time>          <size>   <access unit>     key frame
 ```
 
-> **Note:** Device name is only sent on the video port. Camera, mic, speaker,
-> and control ports skip directly to the 16-byte header packets after the
-> dummy byte.
+### Microphone
 
-### Example — Screen stream (H.264) on port 5000
+1. Codec id: a packet without any flag, whose payload is `opus`
+2. Codec configuration: `OpusHead`
+3. Opus packets
 
-```
-Byte offset  Hex                                             ASCII
-───────────  ──────────────────────────────────────────────  ──────
-00           AB                                              ·        [dummy byte]
-01           53 4D 2D 46 37 31 31 42 00 00 00 00 00 00 ...  SM-F711B  [device name, 64B]
-65           00 00 00 01 40 00 00 00 00 00 00 00 00 00 00 04  ··..@····  [config: stream=SCREEN, config flag, size=4]
-81           68 32 36 34                                     h264      [codec ID: H.264]
-85           00 00 00 01 80 00 00 00 WW WW HH HH             ··..····  [session: stream=SCREEN, session flag, W×H]
-101          SS SS SS SS PP PP PP PP PP PP PP PP LL LL        ········  [frame: stream+PTS+len, 16B header]
-117          <H.264 encoded frame data>                                [payload]
-```
+If the capture fails, the phone sends 4 bytes without any header (0, or 1 for an unexpected error) and closes the connection.
 
-### Camera port (5001)
+### Speaker
 
-```
-Byte offset  Hex                                             ASCII
-───────────  ──────────────────────────────────────────────  ──────
-00           AB                                              ·        [dummy byte]
-01           00 00 00 02 40 00 00 00 00 00 00 00 00 00 00 04  ··..@····  [config: stream=CAMERA, config flag, size=4]
-17           68 32 36 34                                     h264      [codec ID: H.264]
-21           SS SS SS SS PP PP PP PP PP PP PP PP LL LL        ········  [frame: stream+PTS+len, 16B header]
-37           <H.264 camera frame data>                                 [payload]
-```
+The PC sends the packets, with the same header and no codec id:
 
----
+1. Two configuration packets: `OpusHead`, then `OpusTags`
+2. Opus packets: 48 kHz stereo, 20 ms, 96 kbps
 
-## Client-Side Processing (Go server)
+## Control messages
 
-1. **`connectPort()`** — TCP connect + read 1 dummy byte per socket
-2. **Video port only**: read 64 bytes device name
-3. **Create demuxer per stream** — reads 16-byte AllRelay headers
-4. **Session packets**: detected by bit 63, `PayloadSize` set to 0
-5. **Config packets**: bit 62, preserved so downstream consumers can reconfigure codecs
-6. **Media frames**: routed per stream type
+The control connection has no packet header. The messages follow each other in both directions, each one starts with its type (1 byte). They come from the protocol of scrcpy, except type 100.
 
-### Current stream handling
+From the PC:
 
-- **Screen**: H.264 access units are forwarded to the browser over WebSocket binary frames and decoded with **WebCodecs**.
-- **Camera**: H.264 is decoded on Ubuntu and written to `v4l2loopback` (currently via **ffmpeg**).
-- **Mic**: Opus is decoded on Ubuntu and exposed as a Linux input source.
-- **Speaker**: Ubuntu captures audio, encodes Opus, and sends it back to Android.
-- **Control**: browser input is forwarded as raw **binary control messages** (see `ControlMessageReader.java`), not JSON.
+| Type | Message | Fields |
+|---|---|---|
+| 0 | Key | action u8, keycode i32, repeat i32, meta state i32 |
+| 1 | Text | length i32, UTF-8. Only sent by the dashboards before 0.2.25. |
+| 2 | Touch | action u8, pointer id i64, position, pressure u16, action button i32, buttons i32 |
+| 3 | Scroll | position, horizontal i16, vertical i16, buttons i32 |
+| 9 | Set clipboard | sequence i64, paste u8, length i32, UTF-8 |
+| 10 | Set display power | on u8 |
+| 17 | Reset video: ask for a key frame | |
+| 100 | Edit text | number of UTF-16 code units to delete before the cursor i32, length i32, UTF-8 to insert |
 
-## Android Server Connection Accept (Phase 3)
+A position is x i32, y i32, screen width u16, screen height u16. The size is the one of the last session packet.
 
-Connections are accepted in **parallel threads**, avoiding the sequential
-blocking issue from earlier versions:
+Edit text goes through the keyboard included in the Android app, because key events cannot express all the characters. It is selected at the first edit, and the previous keyboard is selected back at the end of the connection.
 
-- **Video + Control**: mandatory, use `ACCEPT_TIMEOUT_MS` (30s)
-- **Camera + Audio + Speaker**: optional, use `ACCEPT_TIMEOUT_OPTIONAL_MS` (3s)
-- **Device name**: sent immediately from the video accept thread (not after all accepts)
+From the phone:
 
-This prevents a deadlock where the PC client waits for the device name while
-the Android server waits for optional stream connections.
+| Type | Message | Fields |
+|---|---|---|
+| 0 | Clipboard | length i32, UTF-8 |
+| 1 | Clipboard acknowledgement | sequence i64 |
 
----
+A clipboard message is at most 256 KiB.
 
-## Differences from ADB Tunnel Mode
+## Between the server and the browser
 
-| Aspect             | ADB Tunnel                    | Wi-Fi Direct               |
-|--------------------|-------------------------------|----------------------------|
-| Transport          | LocalSocket (Unix domain)     | TCP socket                 |
-| Ports              | Single socket (multiplexed)   | Per-stream ports (5000+)   |
-| Connection health  | Dummy byte on first socket    | Dummy byte on every socket |
-| Server lifecycle   | Started by client via ADB     | Must be pre-started        |
-| Device discovery   | ADB device list               | UDP subnet scan |
-| Control channel    | Bidirectional LocalSocket     | TCP port 5004 |
-| Header format      | Original scrcpy (12-byte)     | AllRelay 16-byte header    |
-| Camera stream      | Not supported                 | TCP port 5001              |
-| Speaker stream     | Not supported                 | TCP port 5003 (reverse)    |
+The remote window uses the WebSocket `/ws` of the local server, not the ports of the phone.
 
----
+- Binary, server → browser: one byte of flags (bit 0 configuration, bit 1 key frame), then the H.264 access unit
+- Binary, browser → server: a control message, forwarded as is
+- Text, `{"type": …, "data": …}`: `status`, `stream_update`, `screen_session`, `screen_init`, `clipboard` and `pong` from the server; `ping`, `screen_init` and `client_log` from the browser
 
-## See Also
+A viewer sends `screen_init` when it is ready. It then receives the video size, the last configuration and the last key frame.
 
-- [SPEC.md](../SPEC.md) — Full technical specification
-- [Server.java](../daemon/src/main/java/com/allrelay/daemon/Server.java) — Phone listeners
-- [WifiStreamer.java](../daemon/src/main/java/com/allrelay/daemon/device/WifiStreamer.java) — Phone framing
-- [connection.go](../allrelay-server/internal/transport/connection.go) — PC connections
-- [demuxer.go](../allrelay-server/internal/protocol/demuxer.go) — PC packet demuxer
+## Source files
+
+| | Phone (`daemon/src/main/java/com/allrelay/daemon/`) | PC (`allrelay-server/internal/`) |
+|---|---|---|
+| Connections | `Server.java` | `transport/connection.go`, `web/controller.go` |
+| Media packets | `device/WifiStreamer.java`, `audio/AudioReversePlayback.java` | `protocol/`, `audio/ogg.go` |
+| Control | `control/ControlMessageReader.java`, `control/DeviceMessageWriter.java` | `web/hub.go`, `web/static/app.js` |
+| Discovery | `Server.java` | `discovery/scanner.go` |
+
+Change both sides together.

@@ -4,10 +4,10 @@
 // receives all streams (screen, camera, mic, speaker), and routes them
 // to the appropriate outputs:
 //
-//	Screen  → SDL2 window display (Phase 3)
-//	Camera  → v4l2loopback virtual device (Phase 3)
-//	Mic     → PipeWire virtual source
-//	Speaker → PipeWire virtual sink → Opus encode → send to phone
+//	Screen  → browser, over a WebSocket
+//	Camera  → v4l2loopback virtual device
+//	Mic     → PulseAudio virtual source
+//	Speaker → monitor of the default output → Opus encode → send to phone
 //
 // Usage:
 //

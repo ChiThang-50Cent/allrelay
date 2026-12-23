@@ -12,6 +12,7 @@ AllRelay streams media directly over Wi‑Fi between Android and Ubuntu. The Ubu
 - **Speaker**: PC audio played on the phone speaker
 - **Independent toggles**: each stream can be turned on/off without killing the others
 - **Tray controls**: scan, connect, and toggle streams directly from Ubuntu's system tray; discovery retries automatically and a direct IPv4 fallback is available
+- **Typing from PC**: Vietnamese and other input methods, emojis, copy and paste in both directions
 - **Phone discovery from PC**: route-aware UDP subnet scan; no phone-initiated session required
 
 ## Current architecture
@@ -40,13 +41,14 @@ AllRelay streams media directly over Wi‑Fi between Android and Ubuntu. The Ubu
 
 ### Android
 - Android 12+
-- Root access for app-controlled daemon lifecycle and wireless ADB
+- Root access, to start the daemon and to change wireless ADB
 - ARM64
 
 ### Ubuntu
 - Ubuntu 22.04+
 - PipeWire / pipewire-pulse
-- `v4l2loopback`
+- `v4l2loopback`, and `v4l2-ctl` for the camera (package `v4l-utils`, not installed by the AllRelay package)
+- `adb`, only for wireless ADB
 - Go 1.24+, `pkg-config`, and `libopus-dev` (only if building the backend from source)
 
 ## Build
@@ -94,7 +96,9 @@ For advanced settings, run `allrelay open`; it starts the backend if needed and 
 Install `bin/allrelay-app-debug.apk` for local testing (or a signed release APK when available), open it, and tap the power button to launch the daemon.
 If an older AllRelay Magisk module is installed, remove it in **Magisk → Modules** and reboot before starting the APK daemon. This removes the former boot-time daemon; after reboot, open the APK and tap the power button.
 
-Root access is required only while the app starts or stops the `app_process` daemon, or when it changes wireless ADB settings. After reboot, open the app and tap the power button again; the daemon does not auto-start.
+The app uses root access to start, stop and check the daemon, to show its log, and to change wireless ADB. The daemon itself runs as the `shell` user. After reboot, open the app and tap the power button again; the daemon does not auto-start.
+
+To update, install the new APK over the previous one, then tap **Restart AllRelay** in its settings: the running daemon is still the old one until then. Update the Ubuntu package at the same time.
 
 ## Use
 
@@ -120,14 +124,17 @@ allrelay/
 - The App Grid launcher/tray is the primary Ubuntu control surface; the web UI is for detailed settings.
 - Discovery uses a route-aware **UDP subnet scan**.
 - Screen control uses **raw binary messages**, not JSON.
+- The phone accepts any connection to its ports, without authentication or encryption. Use AllRelay on a trusted network.
 - The packaged Linux services are on-demand **user services**, not system services.
 - The dashboard listener defaults to loopback. Mismatched browser Origins are rejected; non-browser clients without an Origin header remain supported. These checks are not authentication.
 
 ## Related docs
 
-- `docs/USAGE.md`
-- `docs/wifi-protocol.md`
-- `docs/root-causes.md`
+- [docs/USAGE.md](docs/USAGE.md): how to use the app, the dashboard and the remote window
+- [docs/wifi-protocol.md](docs/wifi-protocol.md): protocol between the phone and the PC
+- [docs/CODEBASE_MAP.md](docs/CODEBASE_MAP.md): where things are in the source code
+- [CHANGELOG.md](CHANGELOG.md)
+- [docs/root-causes.md](docs/root-causes.md) and [docs/scrcpy-parity-fix-spec.md](docs/scrcpy-parity-fix-spec.md): historical notes, not the current design
 
 ## License
 

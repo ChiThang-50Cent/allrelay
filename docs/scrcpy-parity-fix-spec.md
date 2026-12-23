@@ -2,7 +2,7 @@
 
 > Version: 0.1
 > Date: 2026-06-19
-> Status: Approved for implementation planning
+> Status: Historical. The four workstreams were implemented, sometimes differently (the text goes through a keyboard of the Android app, for example). The paths under `scrcpy/` do not exist anymore. See [USAGE.md](USAGE.md) and [wifi-protocol.md](wifi-protocol.md) for the current behavior.
 > Scope: Screen popup lifecycle, keyboard parity, clipboard sharing, and screen sharpness
 
 ---

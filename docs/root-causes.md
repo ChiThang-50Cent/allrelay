@@ -1,8 +1,10 @@
 # Root Cause Analysis — AllRelay Debugging Session (2026-06-11)
 
-> Historical debugging notes from an early session.
+> Historical debugging notes from an early session. For the current design, see [CODEBASE_MAP.md](CODEBASE_MAP.md) and [wifi-protocol.md](wifi-protocol.md).
 >
-> **Important:** some solutions below are now superseded. In particular, the old FIFO-based mic workaround is **not** the current design. The current project uses direct Opus decode on Ubuntu for mic handling.
+> - Still valid: 3 (virtual microphone through `pactl`) and 4 (`exclusive_caps`).
+> - Superseded: 1, 2, 5 and 6. GStreamer, the FIFO and `opusenc` are not used anymore: the Go server decodes and encodes Opus with libopus, plays the microphone with `pacat` and captures the PC audio with `ffmpeg`.
+> - Superseded: 7. Each stream has its own connection, opened when it is turned on.
 
 ---
 
@@ -143,7 +145,7 @@ Khi audio/video không hoạt động trong Edge/Chrome:
 1. **Kiểm tra PulseAudio nodes**: `pactl list short sources` / `pactl list short sinks`
 2. **Kiểm tra default devices**: `pactl get-default-source` / `pactl get-default-sink`
 3. **Kiểm tra V4L2 device**: `v4l2-ctl -d /dev/video10 --all` (xem `exclusive_caps`)
-4. **Kiểm tra ffmpeg/gst-launch**: `ps aux | grep -E "ffmpeg|gst-launch"`
-5. **Kiểm tra server logs**: `cat /tmp/allrelay-*.log`
+4. **Kiểm tra ffmpeg/pacat**: `ps aux | grep -E "ffmpeg|pacat"`
+5. **Kiểm tra server logs**: `allrelay logs`
 6. **Restart Edge hoàn toàn**: `pkill -f microsoft-edge` rồi mở lại
-7. **Kiểm tra phone logs**: `adb shell "su -c 'cat /data/allrelay/logs/allrelay.log'"`
+7. **Kiểm tra phone logs**: **View log** trong cài đặt của app, hoặc `adb shell "su -c 'cat /data/local/tmp/allrelay-unified.log'"`
