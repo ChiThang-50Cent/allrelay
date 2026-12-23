@@ -34,6 +34,7 @@ import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructTimeval;
 
+import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -52,7 +53,15 @@ public final class Server {
 
     private static final int HANDSHAKE_BYTE = 0xAB;
     private static final int RETRY_DELAY_MS = 500;
-    private static final int SEND_TIMEOUT_MS = 10_000;
+
+    // Close a connection when the PC did not answer for that time. It may take longer if the phone sleeps, because the timers of the kernel are
+    // suspended.
+    private static final int PEER_TIMEOUT_MS = 10_000;
+    // When there is nothing to send, check that the PC still answers
+    private static final int KEEPALIVE_INTERVAL_S = 5;
+    // From <linux/tcp.h>, missing in OsConstants
+    private static final int TCP_KEEPIDLE = 4;
+    private static final int TCP_KEEPINTVL = 5;
 
     // Limit the frames queued by the kernel when the Wi-Fi is slow: beyond that, the encoder must skip frames instead of increasing the latency
     private static final int SCREEN_SEND_BUFFER_SIZE = 256 * 1024;
@@ -121,7 +130,7 @@ public final class Server {
     private static void serveClient(String name, ServerSocket serverSocket, ClientHandler handler) {
         try (Socket socket = serverSocket.accept()) {
             socket.setTcpNoDelay(true);
-            setSendTimeout(socket);
+            setTimeouts(socket);
             Ln.i(name + " client connected from " + socket.getRemoteSocketAddress());
             handler.handle(socket);
             Ln.i(name + " stream ended, accepting next connection...");
@@ -132,14 +141,18 @@ public final class Server {
     }
 
     /**
-     * If the PC disappears without closing the connection (the Wi-Fi is lost for example), writing would block for many minutes, during which the
-     * port could not serve any other client.
+     * If the PC disappears without closing the connection (the Wi-Fi is lost for example), writing would block for many minutes and reading forever,
+     * during which the port could not serve any other client.
      */
-    private static void setSendTimeout(Socket socket) throws IOException, ErrnoException {
-        // Java sockets only have a timeout for reading
+    private static void setTimeouts(Socket socket) throws IOException, ErrnoException {
+        // A timeout for reading would not be correct: the PC sends nothing on the control stream while the user does nothing
+        socket.setKeepAlive(true);
         try (ParcelFileDescriptor pfd = ParcelFileDescriptor.fromSocket(socket)) {
-            Os.setsockoptTimeval(pfd.getFileDescriptor(), OsConstants.SOL_SOCKET, OsConstants.SO_SNDTIMEO,
-                    StructTimeval.fromMillis(SEND_TIMEOUT_MS));
+            FileDescriptor fd = pfd.getFileDescriptor();
+            Os.setsockoptTimeval(fd, OsConstants.SOL_SOCKET, OsConstants.SO_SNDTIMEO, StructTimeval.fromMillis(PEER_TIMEOUT_MS));
+            Os.setsockoptInt(fd, OsConstants.IPPROTO_TCP, TCP_KEEPIDLE, KEEPALIVE_INTERVAL_S);
+            Os.setsockoptInt(fd, OsConstants.IPPROTO_TCP, TCP_KEEPINTVL, KEEPALIVE_INTERVAL_S);
+            Os.setsockoptInt(fd, OsConstants.IPPROTO_TCP, OsConstants.TCP_USER_TIMEOUT, PEER_TIMEOUT_MS);
         }
     }
 

@@ -11,7 +11,7 @@
 - Vietnamese characters and emojis typed on the PC are no longer lost when Android selects the previous keyboard back just after AllRelay selected its own.
 - Restarting or stopping AllRelay while the screen of a folded phone is displayed no longer leaves the phone in its unfolded state.
 - Closing the screen of a folded phone and opening it again immediately no longer fails or displays the wrong screen.
-- If the PC disappears without closing the connection, for example when it loses the Wi-Fi, the phone stops sending the screen, camera or microphone after about 10 seconds without progress. The stream can then be opened again, instead of staying blocked for minutes.
+- If the PC disappears without closing the connection, for example when it loses the Wi-Fi, the phone closes all the streams after 10 to 20 seconds. They can then be opened again, instead of staying blocked for minutes, or until AllRelay is restarted for the speaker and the control.
 - The camera stream no longer hangs if the camera is disconnected while it is opening.
 - Closing a video stream no longer restarts the encoder several times before stopping.
 
