@@ -1,5 +1,6 @@
 package com.allrelay.app
 
+import android.content.ComponentName
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
@@ -15,6 +16,7 @@ import android.os.Parcel
 import android.os.Process
 import android.os.RemoteException
 import android.os.SystemClock
+import android.provider.Settings
 import android.text.InputType
 import android.util.Log
 import java.util.concurrent.ExecutionException
@@ -31,6 +33,7 @@ class PcKeyboardService : InputMethodService() {
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     private val mainHandler = Handler(Looper.getMainLooper())
     private var daemon: IBinder? = null
+    private var connectTime = 0L
     private val daemonDeath = IBinder.DeathRecipient { mainHandler.post { selectPreviousKeyboard() } }
 
     private val binder = object : Binder() {
@@ -76,6 +79,7 @@ class PcKeyboardService : InputMethodService() {
         }
         daemon?.unlinkToDeath(daemonDeath, 0)
         daemon = newDaemon
+        connectTime = SystemClock.uptimeMillis()
         try {
             newDaemon.linkToDeath(daemonDeath, 0)
         } catch (_: RemoteException) {
@@ -88,7 +92,8 @@ class PcKeyboardService : InputMethodService() {
     }
 
     private fun edit(deleteCount: Int, text: String): Int {
-        if (instance !== this) {
+        // The system may stop this service long after it selected another keyboard, meanwhile the text field ignores the calls below
+        if (instance !== this || !isSelected()) {
             return RESULT_NOT_SELECTED
         }
         val connection = currentInputConnection
@@ -97,6 +102,11 @@ class PcKeyboardService : InputMethodService() {
         }
         if (currentInputEditorInfo.inputType == InputType.TYPE_NULL && (deleteCount > 0 || text.all { it.code < 0x80 })) {
             // Not a real text field (a terminal for example), it expects key events
+            return RESULT_NO_EDITOR
+        }
+        if (SystemClock.uptimeMillis() - connectTime < SETTLE_TIMEOUT_MS && connection.getTextBeforeCursor(1, 0) == null) {
+            // If this keyboard was just selected several times, the connection may be an old one, ignored by the text field. The daemon retries.
+            // Some text fields never return anything, so do not wait forever.
             return RESULT_NO_EDITOR
         }
         connection.beginBatchEdit()
@@ -110,6 +120,11 @@ class PcKeyboardService : InputMethodService() {
         // The calls above are asynchronous: wait for them, since the daemon may inject a key just after
         connection.getTextBeforeCursor(1, 0)
         return RESULT_DONE
+    }
+
+    private fun isSelected(): Boolean {
+        val selected = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+        return ComponentName.unflattenFromString(selected.orEmpty()) == ComponentName(this, PcKeyboardService::class.java)
     }
 
     private fun selectPreviousKeyboard() {
@@ -136,7 +151,7 @@ class PcKeyboardService : InputMethodService() {
             if (method != METHOD_CONNECT || daemon == null) {
                 return null
             }
-            // The system starts the service asynchronously
+            // The system starts the service asynchronously. If it does not, the daemon selects the keyboard again.
             val deadline = SystemClock.uptimeMillis() + SERVICE_TIMEOUT_MS
             while (SystemClock.uptimeMillis() < deadline) {
                 val result = runOnMainThread { instance?.connect(daemon, arg) }
@@ -166,8 +181,10 @@ class PcKeyboardService : InputMethodService() {
         private const val RESULT_NO_EDITOR = 0
         private const val RESULT_DONE = 1
         private const val RESULT_NOT_SELECTED = 2
-        private const val SERVICE_TIMEOUT_MS = 3_000L
+        private const val SERVICE_TIMEOUT_MS = 500L
         private const val DAEMON_TIMEOUT_MS = 5_000L
+        // Shorter than EDITOR_TIMEOUT_MS in the daemon
+        private const val SETTLE_TIMEOUT_MS = 800L
         private const val MAIN_THREAD_TIMEOUT_MS = 3_000L
 
         // Only accessed from the main thread

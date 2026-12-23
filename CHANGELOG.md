@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-23 — v0.2.26
+
+### Changed
+- The phone daemon is now part of AllRelay instead of a separate scrcpy project. It is smaller, and its code from scrcpy is updated from 4.0 to 5.2. The notice and license of scrcpy are included in the Android app.
+- The screen is captured at its full size even if the phone reports a lower video encoder limit. The limit only applies if the encoder fails.
+
+### Fixed
+- Vietnamese characters and emojis typed on the PC are no longer lost for the rest of the session after typing on the lock screen.
+- Vietnamese characters and emojis typed on the PC are no longer lost when Android selects the previous keyboard back just after AllRelay selected its own.
+- Restarting or stopping AllRelay while the screen of a folded phone is displayed no longer leaves the phone in its unfolded state.
+- Closing the screen of a folded phone and opening it again immediately no longer fails or displays the wrong screen.
+- If the PC disappears without closing the connection, for example when it loses the Wi-Fi, the phone stops sending the screen, camera or microphone after about 10 seconds without progress. The stream can then be opened again, instead of staying blocked for minutes.
+- The camera stream no longer hangs if the camera is disconnected while it is opening.
+- Closing a video stream no longer restarts the encoder several times before stopping.
+
+### Packaging
+- Debian and Android versions advanced to `0.2.26` with Android `versionCode` 11.
+
 ## 2026-12-23 — v0.2.25
 
 ### Changed

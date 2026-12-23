@@ -1,10 +1,12 @@
 package com.allrelay.daemon.device;
 
+import com.allrelay.daemon.CleanUp;
 import com.allrelay.daemon.FakeContext;
 import com.allrelay.daemon.util.Ln;
 import com.allrelay.daemon.wrappers.ServiceManager;
 
 import android.os.IInterface;
+import android.os.SystemClock;
 import android.view.KeyEvent;
 
 import java.io.BufferedReader;
@@ -25,9 +27,15 @@ public final class FoldManager {
     private static final int PROPERTY_FOLD_IN_CLOSED = 1;
     private static final int PROPERTY_FOLD_IN_OPEN = 3;
 
+    // Releasing the override puts the folded device to sleep. When it is asleep (about 200ms later), the system cancels any override, including a
+    // new one requested in the meantime.
+    private static final long RELEASE_SETTLE_MS = 600;
+
     private static final FoldManager INSTANCE = new FoldManager();
 
+    private CleanUp cleanUp;
     private boolean overrideActiveByUs;
+    private long settledTime;
     private Map<Integer, String> cachedStateNames;
 
     public interface FoldSession extends AutoCloseable {
@@ -276,7 +284,11 @@ public final class FoldManager {
         return false;
     }
 
-    public synchronized FoldSession prepareScreenSession() throws IOException {
+    /**
+     * @param cleanUp cancels the fold override if the daemon is killed during the session, may be {@code null}
+     */
+    public synchronized FoldSession prepareScreenSession(CleanUp cleanUp) throws IOException {
+        this.cleanUp = cleanUp;
         boolean foldOverrideNeeded = isPhysicallyFolded();
         boolean foldOverrideAcquired = false;
 
@@ -311,6 +323,7 @@ public final class FoldManager {
                                 externalOverrideId + ", base=" + baseId + ")");
                     }
                 } else {
+                    SystemClock.sleep(Math.max(0, settledTime - SystemClock.uptimeMillis()));
                     Ln.i("Requesting fold override to OPENED (id=" + openedId + ", base=" + baseId + ")");
                     requestState(openedId);
                     foldOverrideAcquired = true;
@@ -424,6 +437,9 @@ public final class FoldManager {
     }
 
     private void requestState(int stateId) throws IOException {
+        if (cleanUp != null) {
+            cleanUp.setCancelFoldOverride(true);
+        }
         try {
             Object dsm = getDeviceStateManager();
             if (dsm == null) {
@@ -445,11 +461,27 @@ public final class FoldManager {
         }
     }
 
+    /**
+     * Cancel the override requested by the daemon, from another process, after the daemon died.
+     */
+    public void cancelOrphanOverride() throws Exception {
+        Object info = getDeviceStateInfo(getDeviceStateManagerService());
+        int currentId = getStateIdentifier(getField(info, "currentState"));
+        // Some systems (Samsung) keep the override when the process which requested it dies, and ignore the cancellation from any other one. So
+        // replace the request by our own.
+        requestState(currentId);
+        cancelStateRequest();
+    }
+
     private void cancelStateRequest() throws Exception {
         Object dsm = getDeviceStateManager();
         if (dsm != null) {
             Method cancelMethod = dsm.getClass().getMethod("cancelStateRequest");
             cancelMethod.invoke(dsm);
+            settledTime = SystemClock.uptimeMillis() + RELEASE_SETTLE_MS;
+        }
+        if (cleanUp != null) {
+            cleanUp.setCancelFoldOverride(false);
         }
     }
 

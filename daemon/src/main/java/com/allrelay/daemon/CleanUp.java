@@ -8,6 +8,7 @@
 package com.allrelay.daemon;
 
 import com.allrelay.daemon.device.Device;
+import com.allrelay.daemon.device.FoldManager;
 import com.allrelay.daemon.util.Ln;
 
 import android.os.Looper;
@@ -30,6 +31,7 @@ public final class CleanUp {
 
     // Sent to the process on every change
     private static final int FLAG_RESTORE_DISPLAY_POWER = 1;
+    private static final int FLAG_CANCEL_FOLD_OVERRIDE = 1 << 1;
 
     private final Process process;
     private int flags;
@@ -54,6 +56,10 @@ public final class CleanUp {
 
     public void setRestoreDisplayPower(boolean restoreDisplayPower) {
         setFlag(FLAG_RESTORE_DISPLAY_POWER, restoreDisplayPower);
+    }
+
+    public void setCancelFoldOverride(boolean cancelFoldOverride) {
+        setFlag(FLAG_CANCEL_FOLD_OVERRIDE, cancelFoldOverride);
     }
 
     private synchronized void setFlag(int flag, boolean enabled) {
@@ -106,6 +112,15 @@ public final class CleanUp {
         }
 
         Ln.i("Cleaning up");
+
+        if ((flags & FLAG_CANCEL_FOLD_OVERRIDE) != 0) {
+            Ln.i("Cancelling fold override");
+            try {
+                FoldManager.getInstance().cancelOrphanOverride();
+            } catch (Exception e) {
+                Ln.e("Could not cancel fold override", e);
+            }
+        }
 
         if ((flags & FLAG_RESTORE_DISPLAY_POWER) != 0 && Device.isScreenOn(Device.MAIN_DISPLAY_ID)) {
             if (!Device.isPhysicallyFolded()) {

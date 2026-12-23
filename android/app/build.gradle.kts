@@ -29,8 +29,8 @@ android {
         applicationId = "com.allrelay.app"
         minSdk = 31
         targetSdk = 34
-        versionCode = 10
-        versionName = "0.2.25"
+        versionCode = 11
+        versionName = "0.2.26"
     }
 
     buildTypes {

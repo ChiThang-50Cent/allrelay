@@ -25,6 +25,15 @@ public final class WindowManager {
         this.manager = manager;
     }
 
+    public boolean isKeyguardLocked() {
+        try {
+            return (boolean) manager.getClass().getMethod("isKeyguardLocked").invoke(manager);
+        } catch (Exception e) {
+            Ln.e("Could not check if the phone is locked", e);
+            return false;
+        }
+    }
+
     public int[] registerDisplayWindowListener(IDisplayWindowListener listener) {
         try {
             return (int[]) manager.getClass().getMethod("registerDisplayWindowListener", IDisplayWindowListener.class).invoke(manager, listener);

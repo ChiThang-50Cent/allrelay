@@ -313,7 +313,7 @@ public final class Server {
         socket.setSendBufferSize(SCREEN_SEND_BUFFER_SIZE);
 
         FoldManager foldManager = FoldManager.getInstance();
-        try (FoldManager.FoldSession foldSession = foldManager.prepareScreenSession()) {
+        try (FoldManager.FoldSession foldSession = foldManager.prepareScreenSession(cleanUp)) {
             // Only once the display is ready
             sendHandshake(socket);
 
