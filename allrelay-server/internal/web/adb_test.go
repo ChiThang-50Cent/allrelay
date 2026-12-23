@@ -106,7 +106,12 @@ func fakeADB(t *testing.T, phone *phoneADBStatus) (ws *WebServer, stateFile stri
 	stateFile = filepath.Join(dir, "state")
 	script := `#!/bin/sh
 case "$1" in
-connect) echo device > "` + stateFile + `" ;;
+connect)
+	if [ "$(cat "` + stateFile + `")" = offline ]; then
+		echo "already connected to $2"
+	else
+		echo device > "` + stateFile + `"
+	fi ;;
 disconnect) echo disconnected > "` + stateFile + `" ;;
 devices) printf '` + phoneIP + `:5555\t%s\n' "$(cat "` + stateFile + `")" ;;
 esac
@@ -134,6 +139,17 @@ esac
 		adbMonitorID:     1,
 		currentConn:      &ConnectionStatus{Phone: &PhoneDevice{IP: phoneIP}},
 	}, stateFile
+}
+
+func TestConnectADBReplacesOfflineConnection(t *testing.T) {
+	ws, stateFile := fakeADB(t, &phoneADBStatus{OK: true})
+	if err := os.WriteFile(stateFile, []byte("offline"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status, err := ws.connectADB()
+	if err != nil || !status.HostConnected {
+		t.Fatalf("status = %+v, error = %v", status, err)
+	}
 }
 
 func TestADBMonitorReconnectsLostConnection(t *testing.T) {

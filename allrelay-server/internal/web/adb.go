@@ -262,7 +262,11 @@ func (ws *WebServer) connectADB() (ADBStatus, error) {
 		}
 	}
 
-	out, cmdErr := ws.runADBCommand("connect", net.JoinHostPort(phone.IP, strconv.Itoa(adbDashboardPort)))
+	target := net.JoinHostPort(phone.IP, strconv.Itoa(adbDashboardPort))
+	// The ADB daemon of the phone has just been restarted. If adb still lists the
+	// lost connection as "offline", it would refuse to open a new one.
+	_, _ = ws.runADBCommand("disconnect", target)
+	out, cmdErr := ws.runADBCommand("connect", target)
 	slog.Info("ADB connect attempted", "ip", phone.IP, "port", adbDashboardPort, "output", strings.TrimSpace(out))
 	status := ws.queryADBStatus()
 
@@ -283,7 +287,7 @@ func (ws *WebServer) connectADB() (ADBStatus, error) {
 			status.Message = authStatus.Message
 			return status, authErr
 		}
-		_, _ = ws.runADBCommand("disconnect", net.JoinHostPort(phone.IP, strconv.Itoa(adbDashboardPort)))
+		_, _ = ws.runADBCommand("disconnect", target)
 		status, authErr = ws.reconnectADBAfterAuthorize(phone.IP, 12*time.Second)
 		if authErr != nil {
 			return status, authErr
@@ -497,7 +501,12 @@ func (ws *WebServer) callPhoneADBContext(parent context.Context, phoneIP, method
 		reqBody = buf
 	}
 
-	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	timeout := 10 * time.Second
+	if path == "/adb/enable" {
+		// The phone restarts its ADB daemon, which often takes more than 10 seconds.
+		timeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
 	url := "http://" + net.JoinHostPort(phoneIP, strconv.Itoa(phoneControlPort)) + path
@@ -509,7 +518,7 @@ func (ws *WebServer) callPhoneADBContext(parent context.Context, phoneIP, method
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return phoneADBStatus{}, err
 	}
