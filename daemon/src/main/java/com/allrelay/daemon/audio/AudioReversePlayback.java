@@ -58,6 +58,8 @@ public final class AudioReversePlayback implements AsyncProcessor {
     private static final long IDLE_DELAY_MS = 1000;
     // The thread is interrupted on stop and at the end of the stream
     private static final long IDLE_POLL_TIMEOUT_MS = 60_000;
+    // The packets arrive irregularly until the Wi-Fi has left the power save
+    private static final long RESUME_DELAY_MS = 2000;
 
     private static final AtomicBoolean playbackActive = new AtomicBoolean(false);
 
@@ -305,6 +307,7 @@ public final class AudioReversePlayback implements AsyncProcessor {
             PcmWriter pcmWriter = new PcmWriter(audioTrack, playbackStartThreshold);
             Packet pendingPacket = null;
             long lastPacketTime = SystemClock.uptimeMillis();
+            long resumeTime = lastPacketTime;
             long lastLogTime = 0;
 
             while (!stopped) {
@@ -362,6 +365,7 @@ public final class AudioReversePlayback implements AsyncProcessor {
                     lastPacketTime = SystemClock.uptimeMillis();
                     if (idle) {
                         idle = false;
+                        resumeTime = lastPacketTime;
                         WifiLowLatency.acquire();
                         // The track ran out of data before the pause, this is not caused by the network
                         lastUnderruns = audioTrack.getUnderrunCount();
@@ -375,8 +379,10 @@ public final class AudioReversePlayback implements AsyncProcessor {
                     int underruns = audioTrack.getUnderrunCount();
                     if (underruns != lastUnderruns) {
                         lastUnderruns = underruns;
-                        lastBufferChangeTime = now;
-                        bufferFrames = setBufferSizeInFrames(audioTrack, bufferFrames + PACKET_FRAMES);
+                        if (lastPacketTime - resumeTime >= RESUME_DELAY_MS) {
+                            lastBufferChangeTime = now;
+                            bufferFrames = setBufferSizeInFrames(audioTrack, bufferFrames + PACKET_FRAMES);
+                        }
                         if (packetQueue.isEmpty()) {
                             // Without a cushion, the track would underrun again on the next late packet
                             pcmWriter.writePcm(new byte[PACKET_FRAMES * PCM_FRAME_SIZE]);
