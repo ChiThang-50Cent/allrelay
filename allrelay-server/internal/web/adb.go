@@ -502,7 +502,7 @@ func (ws *WebServer) callPhoneADBContext(parent context.Context, phoneIP, method
 	}
 
 	timeout := 10 * time.Second
-	if path == "/adb/enable" {
+	if path == "/adb/enable" || path == "/adb/disable" {
 		// The phone restarts its ADB daemon, which often takes more than 10 seconds.
 		timeout = 30 * time.Second
 	}

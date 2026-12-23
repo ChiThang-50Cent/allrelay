@@ -13,7 +13,8 @@
 - The log is no longer filled by speaker statistics, so it goes back further.
 
 ### Fixed
-- Turning on wireless ADB from the dashboard no longer fails when it was turned off or expired shortly before, or when the phone takes more than 10 seconds to restart it.
+- Turning on wireless ADB from the dashboard no longer fails when it was turned off or expired shortly before.
+- Turning wireless ADB on or off no longer fails when the phone takes more than 10 seconds to restart it.
 - The camera picture is no longer about one second late on the PC, and it appears faster when the camera is turned on.
 
 ### Packaging
