@@ -1133,7 +1133,7 @@ function initScreenViewer() {
         // The phone cursor may move, so the text typed next is unrelated.
         resetScreenInput();
         if (e.pointerType === 'mouse' && e.button !== 0) {
-            // Same shortcuts as scrcpy
+            // Middle click: Home, right click: Back
             if (e.button === 1) sendKeyPress(ANDROID_KEYCODE_HOME);
             if (e.button === 2) sendKeyPress(ANDROID_KEYCODE_BACK);
             return;
@@ -1336,7 +1336,7 @@ function requestScreenKeyFrame() {
     const now = performance.now();
     if (now - screenKeyFrameRequestedAt < 1000) return;
     screenKeyFrameRequestedAt = now;
-    sendControlPacket(new Uint8Array([SCRCPY_CONTROL_TYPE_RESET_VIDEO]));
+    sendControlPacket(new Uint8Array([CONTROL_TYPE_RESET_VIDEO]));
 }
 
 function sendControlPacket(data, options = {}) {
@@ -1575,15 +1575,15 @@ function fitPopupToVideo(width, height) {
     }
 }
 
-const SCRCPY_CONTROL_TYPE_KEYCODE = 0;
-const SCRCPY_CONTROL_TYPE_TOUCH = 2;
-const SCRCPY_CONTROL_TYPE_SCROLL = 3;
-const SCRCPY_CONTROL_TYPE_SET_CLIPBOARD = 9;
-const SCRCPY_CONTROL_TYPE_SET_DISPLAY_POWER = 10;
+const CONTROL_TYPE_KEYCODE = 0;
+const CONTROL_TYPE_TOUCH = 2;
+const CONTROL_TYPE_SCROLL = 3;
+const CONTROL_TYPE_SET_CLIPBOARD = 9;
+const CONTROL_TYPE_SET_DISPLAY_POWER = 10;
 // The AllRelay daemon only restarts the encoder if it cannot produce a key frame.
-const SCRCPY_CONTROL_TYPE_RESET_VIDEO = 17;
-const ALLRELAY_CONTROL_TYPE_EDIT_TEXT = 100;
-const SCRCPY_CLIPBOARD_TEXT_MAX_LENGTH = (1 << 18) - 14;
+const CONTROL_TYPE_RESET_VIDEO = 17;
+const CONTROL_TYPE_EDIT_TEXT = 100;
+const CLIPBOARD_TEXT_MAX_LENGTH = (1 << 18) - 14;
 const SCREEN_INPUT_MAX_LENGTH = 200;
 const ANDROID_KEYCODE_HOME = 3;
 const ANDROID_KEYCODE_BACK = 4;
@@ -1678,7 +1678,7 @@ function getScreenPointerPosition(e, options = {}) {
 function buildKeyControlMessage({ action, keycode, repeat = 0, metaState = 0 }) {
     const data = new Uint8Array(14);
     const view = new DataView(data.buffer);
-    view.setUint8(0, SCRCPY_CONTROL_TYPE_KEYCODE);
+    view.setUint8(0, CONTROL_TYPE_KEYCODE);
     view.setUint8(1, action);
     view.setInt32(2, keycode, false);
     view.setInt32(6, repeat, false);
@@ -1691,7 +1691,7 @@ function buildEditTextControlMessage(deleteCount, text) {
     const bytes = new TextEncoder().encode(text);
     const packet = new Uint8Array(9 + bytes.length);
     const view = new DataView(packet.buffer);
-    packet[0] = ALLRELAY_CONTROL_TYPE_EDIT_TEXT;
+    packet[0] = CONTROL_TYPE_EDIT_TEXT;
     view.setUint32(1, deleteCount);
     view.setUint32(5, bytes.length);
     packet.set(bytes, 9);
@@ -1700,10 +1700,10 @@ function buildEditTextControlMessage(deleteCount, text) {
 
 function buildSetClipboardControlMessage(text, paste = false) {
     const encoder = new TextEncoder();
-    const encoded = encoder.encode(truncateUTF8(text, SCRCPY_CLIPBOARD_TEXT_MAX_LENGTH));
+    const encoded = encoder.encode(truncateUTF8(text, CLIPBOARD_TEXT_MAX_LENGTH));
     const data = new Uint8Array(1 + 8 + 1 + 4 + encoded.length);
     const view = new DataView(data.buffer);
-    view.setUint8(0, SCRCPY_CONTROL_TYPE_SET_CLIPBOARD);
+    view.setUint8(0, CONTROL_TYPE_SET_CLIPBOARD);
     setUint64BE(view, 1, 0);
     view.setUint8(9, paste ? 1 : 0);
     view.setUint32(10, encoded.length, false);
@@ -1714,7 +1714,7 @@ function buildSetClipboardControlMessage(text, paste = false) {
 function buildTouchControlMessage({ action, pointerId, x, y, screenWidth, screenHeight, pressure, actionButton, buttons }) {
     const data = new Uint8Array(32);
     const view = new DataView(data.buffer);
-    view.setUint8(0, SCRCPY_CONTROL_TYPE_TOUCH);
+    view.setUint8(0, CONTROL_TYPE_TOUCH);
     view.setUint8(1, action);
     setUint64BE(view, 2, pointerId);
     view.setInt32(10, x, false);
@@ -1730,7 +1730,7 @@ function buildTouchControlMessage({ action, pointerId, x, y, screenWidth, screen
 function buildScrollControlMessage(position, hScroll, vScroll) {
     const data = new Uint8Array(21);
     const view = new DataView(data.buffer);
-    view.setUint8(0, SCRCPY_CONTROL_TYPE_SCROLL);
+    view.setUint8(0, CONTROL_TYPE_SCROLL);
     view.setInt32(1, position.x, false);
     view.setInt32(5, position.y, false);
     view.setUint16(9, position.screenWidth, false);
@@ -1749,7 +1749,7 @@ function scrollToI16FixedPoint(value) {
 function buildSetDisplayPowerControlMessage(on) {
     const data = new Uint8Array(2);
     const view = new DataView(data.buffer);
-    view.setUint8(0, SCRCPY_CONTROL_TYPE_SET_DISPLAY_POWER);
+    view.setUint8(0, CONTROL_TYPE_SET_DISPLAY_POWER);
     view.setUint8(1, on ? 1 : 0);
     return data;
 }

@@ -426,7 +426,7 @@ func (sc *ServerController) startStream(name string, streamID uint32) error {
 	stream.cancel = cancel
 	// NOTE: stream.Active remains false while dialing.
 
-	// Screen always opens a fresh TCP session per Scrcpy-like lifecycle
+	// Screen always opens a fresh TCP session
 	needsDial := (name == "screen") || !conn.HasStream(streamID)
 	if name == "screen" {
 		conn.CloseStream(streamID)
@@ -763,13 +763,12 @@ func (sc *ServerController) runScreenControl(ctx context.Context, conn *transpor
 	return true
 }
 
-// readDeviceMessages reads the scrcpy device messages sent by the phone on the
-// control socket until it is closed.
+// readDeviceMessages reads the messages sent by the phone on the control socket
+// until it is closed.
 func readDeviceMessages(r io.Reader, onClipboard func(text string)) error {
 	const (
 		typeClipboard    = 0
 		typeAckClipboard = 1
-		typeUhidOutput   = 2
 		maxClipboardSize = 1 << 18
 	)
 	reader := bufio.NewReader(r)
@@ -795,14 +794,6 @@ func readDeviceMessages(r io.Reader, onClipboard func(text string)) error {
 			onClipboard(string(text))
 		case typeAckClipboard:
 			if _, err := reader.Discard(8); err != nil {
-				return err
-			}
-		case typeUhidOutput:
-			// id (2 bytes), size (2 bytes), data
-			if _, err := io.ReadFull(reader, header[:]); err != nil {
-				return err
-			}
-			if _, err := reader.Discard(int(binary.BigEndian.Uint16(header[2:]))); err != nil {
 				return err
 			}
 		default:

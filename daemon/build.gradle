@@ -1,0 +1,32 @@
+plugins {
+    id 'com.android.application' version '9.1.0'
+}
+
+android {
+    namespace = 'com.allrelay.daemon'
+    compileSdk = 36
+    defaultConfig {
+        applicationId = "com.allrelay.daemon"
+        minSdk = 31
+        targetSdk = 36
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+    buildFeatures {
+        aidl = true
+    }
+    lint {
+        disable 'UseRequiresApi'
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.compilerArgs << "-Xlint:deprecation"
+}

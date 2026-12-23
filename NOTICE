@@ -1,0 +1,20 @@
+AllRelay
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The phone daemon (daemon/, included in the Android app as allrelay.jar) contains
+code from scrcpy 5.2, modified for AllRelay:
+
+    scrcpy <https://github.com/Genymobile/scrcpy>
+    Copyright (C) 2018 Genymobile
+    Copyright (C) 2018-2026 Romain Vimont
+    Licensed under the Apache License, Version 2.0 (see daemon/LICENSE).
+
+The files which come from scrcpy have a header which says so. The main changes
+are the transport (one TCP socket per stream, with the AllRelay framing), the
+fold-aware screen sessions, the PC audio playback, the typing through a phone
+keyboard, and the removal of the features AllRelay does not use.
+
+daemon/src/main/aidl contains code from the Android Open Source Project:
+
+    Copyright (C) 2019 The Android Open Source Project
+    Licensed under the Apache License, Version 2.0.

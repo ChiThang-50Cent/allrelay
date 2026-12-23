@@ -14,7 +14,9 @@ object RootDaemonManager {
     private const val SERVER_ASSET_NAME = "allrelay.jar"
     private const val ROOT_LOG_PATH = "/data/local/tmp/allrelay-unified.log"
     private const val DAEMON_JAR_PATH = "/data/local/tmp/allrelay.jar"
-    private const val PROCESS_PATTERN = "com.genymobile.scrcpy.Server"
+    private const val DAEMON_CLASS = "com.allrelay.daemon.Server"
+    // Also matches the daemon of the previous versions, which may still be running after an update
+    private const val KILL_PATTERN = "app_process.*Server"
     private const val CAMERA_SAFE_SIZE = "640x480"
     private const val CAMERA_SAFE_FPS = 15
     private const val CAMERA_SAFE_VIDEO_BIT_RATE = 3_000_000
@@ -138,7 +140,7 @@ object RootDaemonManager {
     }
 
     fun stop(): Status {
-        val result = runSu("pkill -9 -f '$PROCESS_PATTERN' >/dev/null 2>&1 || true", timeoutSeconds = 10)
+        val result = runSu("pkill -9 -f '$KILL_PATTERN' >/dev/null 2>&1 || true", timeoutSeconds = 10)
         val base = status(null)
         val message = if (result.exitCode == 0) "Daemon stopped" else "Stop may have failed"
         return base.copy(message = message)
@@ -321,7 +323,7 @@ object RootDaemonManager {
 
     fun status(config: Config? = null, rooted: Boolean? = null): Status {
         val pidResult = runSu(
-            "ps -A -o PID,ARGS | grep -E 'app_process.*com.genymobile.scrcpy.Server' | grep -v grep | awk 'NR==1{print \$1}'",
+            "ps -A -o PID,ARGS | grep -E 'app_process.*$DAEMON_CLASS' | grep -v grep | awk 'NR==1{print \$1}'",
             timeoutSeconds = 5
         )
         val pid = pidResult.stdout.trim().takeIf { it.isNotEmpty() }
@@ -396,9 +398,7 @@ object RootDaemonManager {
         return """
 #!/system/bin/sh
 # Kill existing instances
-pkill -9 -f 'app_process.*com.genymobile.scrcpy.Server' >/dev/null 2>&1 || true
-pkill -9 -f 'app_process.*Server' >/dev/null 2>&1 || true
-pkill -9 -f 'CLASSPATH.*scrcpy' >/dev/null 2>&1 || true
+pkill -9 -f '$KILL_PATTERN' >/dev/null 2>&1 || true
 sleep 2
 
 if [ "${'$'}(ss -tln 2>/dev/null | grep -E ':5000|:5001|:5002|:5003|:5004' | wc -l)" -gt 0 ]; then
@@ -414,19 +414,15 @@ chmod 644 '$DAEMON_JAR_PATH'
 
 # Start daemon
 # power_on=false: do not wake the phone just because the control channel connects
-# keep_active=true: match scrcpy keep-active semantics while screen remote mode is enabled
-CLASSPATH=$DAEMON_JAR_PATH exec app_process / com.genymobile.scrcpy.Server \
-  4.0 \
+# keep_active=true: do not let the phone sleep while it is controlled from the PC
+CLASSPATH=$DAEMON_JAR_PATH exec app_process / $DAEMON_CLASS \
   log_level=info \
   video=${config.screen} \
   audio=${config.mic} \
-  audio_source=mic \
-  wifi_mode=true \
   wifi_port=5000 \
   speaker_enabled=${config.speaker} \
   camera_enabled=${config.camera} \
-${screenTuningArgs}${cameraTuningArgs}  daemon=true \
-  control=${config.screen} \
+${screenTuningArgs}${cameraTuningArgs}  control=${config.screen} \
   power_on=false \
   keep_active=${config.screen} \
   > '$ROOT_LOG_PATH' 2>&1 &
@@ -452,9 +448,8 @@ ${screenTuningArgs}${cameraTuningArgs}  daemon=true \
 
         // Camera profile tuned for stability on thermally constrained phones.
         // camera_size/camera_fps only affect the camera path.
-        // video_bit_rate is applied for camera independently because WifiSurfaceEncoder
-        // selects camera/screen bitrates separately (screen uses screen_video_bit_rate).
-        // max_fps is a global scrcpy option, so only apply it in camera-only mode
+        // video_bit_rate is the camera bitrate (screen uses screen_video_bit_rate).
+        // max_fps applies to both the screen and the camera, so only set it in camera-only mode
         // to avoid inadvertently constraining screen mirroring framerate.
         return buildString {
             append("  camera_size=")

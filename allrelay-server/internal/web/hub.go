@@ -189,7 +189,7 @@ type screenMessage struct {
 	data        []byte
 }
 
-// requestKeyFrameMessage is the scrcpy RESET_VIDEO control message. The daemon
+// requestKeyFrameMessage is the RESET_VIDEO control message. The daemon
 // asks the encoder for a key frame, and restarts it only if none is produced.
 var requestKeyFrameMessage = []byte{17}
 

@@ -8,7 +8,7 @@
 
 ## Overview
 
-AllRelay uses raw TCP sockets for Wi-Fi transport, replacing scrcpy's ADB tunnel.
+AllRelay uses raw TCP sockets for Wi-Fi transport.
 Each stream uses a separate TCP port, allowing independent connections for video,
 audio, and control.
 
@@ -168,7 +168,7 @@ Byte offset  Hex                                             ASCII
 - **Camera**: H.264 is decoded on Ubuntu and written to `v4l2loopback` (currently via **ffmpeg**).
 - **Mic**: Opus is decoded on Ubuntu and exposed as a Linux input source.
 - **Speaker**: Ubuntu captures audio, encodes Opus, and sends it back to Android.
-- **Control**: browser input is forwarded as raw **binary scrcpy control messages**, not JSON.
+- **Control**: browser input is forwarded as raw **binary control messages** (see `ControlMessageReader.java`), not JSON.
 
 ## Android Server Connection Accept (Phase 3)
 
@@ -192,7 +192,7 @@ the Android server waits for optional stream connections.
 | Ports              | Single socket (multiplexed)   | Per-stream ports (5000+)   |
 | Connection health  | Dummy byte on first socket    | Dummy byte on every socket |
 | Server lifecycle   | Started by client via ADB     | Must be pre-started        |
-| Device discovery   | ADB device list               | UDP subnet scan (+ optional mDNS responder) |
+| Device discovery   | ADB device list               | UDP subnet scan |
 | Control channel    | Bidirectional LocalSocket     | TCP port 5004 |
 | Header format      | Original scrcpy (12-byte)     | AllRelay 16-byte header    |
 | Camera stream      | Not supported                 | TCP port 5001              |
@@ -203,6 +203,7 @@ the Android server waits for optional stream connections.
 ## See Also
 
 - [SPEC.md](../SPEC.md) — Full technical specification
-- [WifiConnection.java](../scrcpy/server/src/main/java/com/genymobile/scrcpy/device/WifiConnection.java) — Server-side implementation
-- [server.c](../scrcpy/app/src/server.c) (sc_server_connect_wifi) — Client-side implementation
-- [demuxer.c](../scrcpy/app/src/demuxer.c) — Packet demuxer
+- [Server.java](../daemon/src/main/java/com/allrelay/daemon/Server.java) — Phone listeners
+- [WifiStreamer.java](../daemon/src/main/java/com/allrelay/daemon/device/WifiStreamer.java) — Phone framing
+- [connection.go](../allrelay-server/internal/transport/connection.go) — PC connections
+- [demuxer.go](../allrelay-server/internal/protocol/demuxer.go) — PC packet demuxer

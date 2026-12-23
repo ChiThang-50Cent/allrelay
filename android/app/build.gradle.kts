@@ -2,13 +2,16 @@ plugins {
     id("com.android.application")
 }
 
-val bundledServerSource = rootProject.layout.projectDirectory.file("../scrcpy/server/build/outputs/apk/release/server-release-unsigned.apk")
+val bundledServerSource = rootProject.layout.projectDirectory.file("../daemon/build/outputs/apk/release/daemon-release-unsigned.apk")
 val bundledServerAssetDir = layout.buildDirectory.dir("generated/allrelay-assets")
 
 val prepareBundledServer by tasks.registering(Copy::class) {
-    from(bundledServerSource)
+    from(bundledServerSource) {
+        rename { "allrelay.jar" }
+    }
+    // The daemon contains third-party code: its license and notice must be distributed with it
+    from("../../daemon/LICENSE", "../../NOTICE")
     into(bundledServerAssetDir)
-    rename { "allrelay.jar" }
     doFirst {
         if (!bundledServerSource.asFile.exists()) {
             throw GradleException("Missing Android server artifact. Run ./scripts/build-apk.sh.")

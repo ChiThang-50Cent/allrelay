@@ -605,8 +605,7 @@ func TestLateViewerRequestsKeyFrameOnceControlIsReady(t *testing.T) {
 }
 
 func TestReadDeviceMessages(t *testing.T) {
-	stream := []byte{1, 0, 0, 0, 0, 0, 0, 0, 5}  // clipboard ack
-	stream = append(stream, 2, 0, 1, 0, 2, 9, 9) // UHID output
+	stream := []byte{1, 0, 0, 0, 0, 0, 0, 0, 5} // clipboard ack
 	text := "sao chép 📋"
 	stream = append(stream, 0, 0, 0, 0, byte(len(text)))
 	stream = append(stream, text...)

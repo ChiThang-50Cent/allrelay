@@ -1,9 +1,6 @@
 # === Build outputs ===
-scrcpy/x/
-scrcpy/server/build/
-scrcpy/server/.cxx/
-scrcpy/.gradle/
-scrcpy/build/
+daemon/.gradle/
+daemon/build/
 android/.gradle/
 android/app/build/
 android/build/
@@ -11,9 +8,6 @@ android/build/
 # Built binaries
 bin/*
 !bin/*.jar
-
-# Magisk build artifact (rebuilt by scripts/build-magisk.sh)
-magisk/system/bin/scrcpy-server-allrelay.jar
 
 # Go
 allrelay-server/allrelay-server

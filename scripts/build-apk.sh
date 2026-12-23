@@ -1,24 +1,24 @@
 #!/bin/bash
-# Build the AllRelay debug APK with its bundled Android server.
+# Build the AllRelay debug APK with its bundled daemon.
 set -e
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN_DIR="$ROOT/bin"
-SERVER_ARTIFACT="$ROOT/scrcpy/server/build/outputs/apk/release/server-release-unsigned.apk"
+DAEMON_ARTIFACT="$ROOT/daemon/build/outputs/apk/release/daemon-release-unsigned.apk"
 APK_SOURCE="$ROOT/android/app/build/outputs/apk/debug/app-debug.apk"
 APK_DESTINATION="$BIN_DIR/allrelay-app-debug.apk"
 
 mkdir -p "$BIN_DIR"
-rm -f "$SERVER_ARTIFACT" "$APK_DESTINATION" "$BIN_DIR/scrcpy-server-allrelay" "$BIN_DIR/allrelay-magisk.zip"
+rm -f "$DAEMON_ARTIFACT" "$APK_DESTINATION"
 
-echo "=== [1/2] Build Android server ==="
+echo "=== [1/2] Build daemon ==="
 (
-    cd "$ROOT/scrcpy"
-    ./gradlew :server:assembleRelease
+    cd "$ROOT/daemon"
+    ./gradlew assembleRelease
 )
 
-if [ ! -f "$SERVER_ARTIFACT" ]; then
-    echo "ERROR: Android server artifact was not produced" >&2
+if [ ! -f "$DAEMON_ARTIFACT" ]; then
+    echo "ERROR: Daemon artifact was not produced" >&2
     exit 1
 fi
 

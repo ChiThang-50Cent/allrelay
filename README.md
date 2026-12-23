@@ -17,7 +17,7 @@ AllRelay streams media directly over Wi‑Fi between Android and Ubuntu. The Ubu
 ## Current architecture
 
 ### Android
-- Forked scrcpy server, launched only by the **AllRelay Android app**
+- Capture and control daemon (`daemon/`), bundled in the **AllRelay Android app** and launched only by it
 - After reboot, open the app and tap the power button to launch the daemon
 - Streams:
   - `:5000` screen
@@ -69,7 +69,7 @@ Output:
 ```
 
 Output:
-- `bin/allrelay-app-debug.apk` — debug APK with the bundled Android server
+- `bin/allrelay-app-debug.apk` — debug APK with the bundled daemon
 
 The debug APK is suitable for local testing. Create and sign a release APK before distributing it publicly.
 
@@ -110,7 +110,7 @@ Root access is required only while the app starts or stops the `app_process` dae
 allrelay/
 ├── allrelay-server/   # Go backend + web UI
 ├── android/           # Android controller app
-├── scrcpy/            # Forked scrcpy server/client sources
+├── daemon/            # Phone daemon: screen, camera, mic, speaker and control
 ├── scripts/           # Build helpers / dev utilities
 └── docs/              # Project notes and protocol docs
 ```
@@ -119,7 +119,7 @@ allrelay/
 
 - The App Grid launcher/tray is the primary Ubuntu control surface; the web UI is for detailed settings.
 - Discovery uses a route-aware **UDP subnet scan**.
-- Screen/control use the **raw binary scrcpy control protocol**, not JSON.
+- Screen control uses **raw binary messages**, not JSON.
 - The packaged Linux services are on-demand **user services**, not system services.
 - The dashboard listener defaults to loopback. Mismatched browser Origins are rejected; non-browser clients without an Origin header remain supported. These checks are not authentication.
 
@@ -131,4 +131,6 @@ allrelay/
 
 ## License
 
-Apache License 2.0, following scrcpy upstream.
+[Apache License 2.0](LICENSE).
+
+The phone daemon contains modified code from [scrcpy](https://github.com/Genymobile/scrcpy), Copyright (C) 2018 Genymobile and (C) 2018-2026 Romain Vimont, also under the Apache License 2.0. See [NOTICE](NOTICE) and [daemon/LICENSE](daemon/LICENSE).
