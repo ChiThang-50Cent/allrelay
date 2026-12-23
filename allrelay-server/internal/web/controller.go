@@ -1001,11 +1001,11 @@ func runSpeakerCapture(ctx context.Context, w io.Writer, onMetrics func(fps, bit
 	var lastMetricsTime = time.Now()
 	var framesSinceMetrics uint64
 	var bytesSinceMetrics uint64
+	var reportedDropped uint64
 
 	// Loop-side timing (read+encode+enqueue). Send-side timing is tracked
 	// atomically by the send goroutine above.
 	var loopMaxMs time.Duration
-	var loopCount uint64
 	var slowLoopCount uint64
 	iterStart := time.Now()
 
@@ -1067,7 +1067,6 @@ func runSpeakerCapture(ctx context.Context, w io.Writer, onMetrics func(fps, bit
 		framesSinceMetrics++
 
 		loopDur := time.Since(iterStart)
-		loopCount++
 		if loopDur > loopMaxMs {
 			loopMaxMs = loopDur
 		}
@@ -1087,23 +1086,17 @@ func runSpeakerCapture(ctx context.Context, w io.Writer, onMetrics func(fps, bit
 				onMetrics(fps, bitrate, latencyMs, int64(sentB), int64(sentF))
 			}
 
-			// Backlog diagnostics: report per-loop + send timing once per second.
-			// frameMs=20ms is the realtime budget per capture iteration.
+			// Backlog diagnostics: frameMs=20ms is the realtime budget per capture
+			// iteration.
 			backlogMs := 0
 			if loopMaxMs > time.Duration(frameMs)*time.Millisecond {
 				backlogMs = int(loopMaxMs/(time.Millisecond) - frameMs)
 			}
 			sendMax := sendMaxMs.Load()
 			slowSend := slowSendCount.Load()
-			dropped := droppedFrames.Swap(0)
-			slog.Debug("Speaker timing",
-				"loop_max_ms", loopMaxMs.Milliseconds(),
-				"send_max_ms", sendMax,
-				"backlog_ms", backlogMs,
-				"slow_send", slowSend,
-				"slow_loop", slowLoopCount,
-				"dropped", dropped,
-				"iters", loopCount)
+			totalDropped := droppedFrames.Load()
+			dropped := totalDropped - reportedDropped
+			reportedDropped = totalDropped
 			// Only warn when the capture loop fell behind realtime by at least one
 			// frame: an iteration lasts about frameMs, so it often exceeds it by
 			// 1 or 2 ms. The drop-oldest queue cannot fully absorb such a backlog,
@@ -1131,7 +1124,7 @@ func runSpeakerCapture(ctx context.Context, w io.Writer, onMetrics func(fps, bit
 			lastMetricsTime = time.Now()
 		}
 
-		if frameCount%250 == 0 {
+		if frameCount%3000 == 0 { // every minute
 			slog.Debug("Speaker stream",
 				"frames", frameCount,
 				"sent", sentFrames.Load(),

@@ -26,7 +26,7 @@ The PC sends `{"query":"allrelay"}` to UDP port 5009 of the addresses of its sub
 {"name": "Galaxy Z Flip3 5G", "port": 5000}
 ```
 
-`port` is the port of the screen; the other streams use the next ones. The PC sends the same query to the connected phone to know whether it still responds.
+`port` is the port of the screen; the other streams use the next ones. The PC sends the same query to the connected phone to know whether it still responds. While no phone is connected, the tray also sends it to the phones found before, and the subnet is only scanned again if none of them answers.
 
 ## Connection
 

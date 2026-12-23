@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- While no phone is connected, the tray asks the phones it already found whether they are still there, and only searches the whole network if none of them replies. **Scan now** always searches the whole network.
+- Sending the PC audio to the phone uses less CPU.
+- The log is no longer filled by speaker statistics, so it goes back further.
+
+### Fixed
+- The camera picture is no longer about one second late on the PC, and it appears faster when the camera is turned on.
+
 ## 2026-12-23 — v0.2.26
 
 ### Changed

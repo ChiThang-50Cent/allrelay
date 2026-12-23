@@ -2,7 +2,9 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,6 +24,30 @@ func waitForPhone(t *testing.T, ws *WebServer, what string, ok func(*PhoneDevice
 			t.Fatalf("timeout waiting for %s, phone: %+v", what, status.Phone)
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestScanKnownPhonesOnlyReturnsTheOnesWhichReply(t *testing.T) {
+	ws := NewWebServer(DefaultConfig())
+	defer ws.hub.Stop()
+	ws.probePhone = func(ctx context.Context, ip string) (discovery.Phone, error) {
+		if ip != "192.0.2.1" {
+			return discovery.Phone{}, errors.New("no reply")
+		}
+		return discovery.Phone{Name: "Galaxy Z Flip3", IP: ip, Port: 5000}, nil
+	}
+	ws.phones["192.0.2.1:5000"] = &PhoneDevice{IP: "192.0.2.1"}
+	ws.phones["192.0.2.2:5000"] = &PhoneDevice{IP: "192.0.2.2"}
+
+	response := httptest.NewRecorder()
+	ws.handleScanPhones(response, httptest.NewRequest("POST", "/api/phones/scan?known=1", nil))
+
+	var phones []PhoneDevice
+	if err := json.Unmarshal(response.Body.Bytes(), &phones); err != nil {
+		t.Fatalf("invalid response %q: %v", response.Body, err)
+	}
+	if len(phones) != 1 || phones[0].IP != "192.0.2.1" || phones[0].Name != "Galaxy Z Flip3" {
+		t.Fatalf("unexpected phones: %+v", phones)
 	}
 }
 

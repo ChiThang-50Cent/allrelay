@@ -204,8 +204,18 @@ func (p *Pipeline) Done() <-chan error {
 func CameraPipeline(device string) (*Pipeline, error) {
 	// ffmpeg: H.264 stdin → decode → scale → YUYV → v4l2 output
 	// Scale to 640x480 for browser compatibility (Chrome/Edge reject huge frames).
+	//
+	// A multithreaded decoder holds back one frame per thread, which delays the
+	// camera by about a second at 15 fps, and one thread is enough for this size.
+	// The input starts with the codec config and a key frame, so it needs no long
+	// analysis either: by default, it delays the first image by several seconds.
 	args := []string{
 		"-loglevel", "error",
+		"-threads", "1",
+		"-filter_threads", "1",
+		"-flags", "low_delay",
+		"-probesize", "32768",
+		"-analyzeduration", "0",
 		"-f", "h264",
 		"-i", "pipe:0",
 		"-vf", "scale=640:480:force_original_aspect_ratio=decrease,pad=640:480:(ow-iw)/2:(oh-ih)/2",

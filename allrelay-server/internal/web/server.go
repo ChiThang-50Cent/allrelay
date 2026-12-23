@@ -327,12 +327,21 @@ func (ws *WebServer) handlePhones(w http.ResponseWriter, r *http.Request) {
 // handleScanPhones triggers a UDP subnet scan for AllRelay phones.
 // Android phones listen for discovery queries on UDP port 5009 and reply
 // with their name/base TCP port.
+//
+// With ?known=1, the subnet is only scanned if no phone found before replies.
 func (ws *WebServer) handleScanPhones(w http.ResponseWriter, r *http.Request) {
-	results, err := ws.scanner.Scan()
-	if err != nil {
-		slog.Warn("scan failed", "error", err)
-		http.Error(w, fmt.Sprintf("scan failed: %v", err), http.StatusInternalServerError)
-		return
+	var results []discovery.Phone
+	if r.URL.Query().Get("known") == "1" {
+		results = ws.probeKnownPhones(r.Context())
+	}
+	if len(results) == 0 {
+		var err error
+		results, err = ws.scanner.Scan()
+		if err != nil {
+			slog.Warn("scan failed", "error", err)
+			http.Error(w, fmt.Sprintf("scan failed: %v", err), http.StatusInternalServerError)
+			return
+		}
 	}
 
 	phones := make([]PhoneDevice, 0, len(results))
@@ -361,6 +370,37 @@ func (ws *WebServer) handleScanPhones(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(phones)
+}
+
+// probeKnownPhones returns the phones found before which still reply.
+func (ws *WebServer) probeKnownPhones(ctx context.Context) []discovery.Phone {
+	ws.mu.RLock()
+	ips := make([]string, 0, len(ws.phones))
+	for _, phone := range ws.phones {
+		ips = append(ips, phone.IP)
+	}
+	ws.mu.RUnlock()
+
+	var (
+		wg     sync.WaitGroup
+		mu     sync.Mutex
+		phones []discovery.Phone
+	)
+	for _, ip := range ips {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			phone, err := ws.probePhone(ctx, ip)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			phones = append(phones, phone)
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	return phones
 }
 
 func itoa(i int) string {

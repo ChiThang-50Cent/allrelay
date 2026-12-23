@@ -44,7 +44,8 @@ func SpeakerPCMCapturePipeline() (*CapturePipeline, error) {
 	args := []string{
 		"-loglevel", "error",
 		"-f", "pulse",
-		"-fragment_size", "240",
+		// One 20 ms Opus frame: smaller fragments only cause more wakeups
+		"-fragment_size", "3840",
 		"-i", "@DEFAULT_MONITOR@",
 		"-f", "s16le",
 		"-ar", "48000",

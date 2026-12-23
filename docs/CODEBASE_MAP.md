@@ -88,7 +88,7 @@ allrelay/
 | `internal/web/adb.go` | Dashboard-mediated Android ADB control (phone API 5008 and host `adb`). |
 | `internal/discovery/scanner.go` | Default-route-aware UDP discovery. |
 
-**Public API:** `GET /`, `GET /remote`, `GET /api/status`, `GET /api/phones`, `POST /api/phones/scan`, `POST /api/connect`, `POST /api/disconnect`, `POST /api/streams/toggle`, `GET /api/streams/metrics`, `GET /ws`; `/api/adb/{connect,disconnect,status}` are in `adb.go`.
+**Public API:** `GET /`, `GET /remote`, `GET /api/status`, `GET /api/phones`, `POST /api/phones/scan` (`?known=1` asks the phones found before first), `POST /api/connect`, `POST /api/disconnect`, `POST /api/streams/toggle`, `GET /api/streams/metrics`, `GET /ws`; `/api/adb/{connect,disconnect,status}` are in `adb.go`.
 
 **Dependency direction:** `cmd` → `web.WebServer` → `ServerController` → `transport` + media helpers. Browser/tray → HTTP/WebSocket → `web`; no reverse dependency.
 

@@ -66,11 +66,13 @@ class AllRelayClient:
         # client-side timeout. refresh() allows only one status request at once.
         return self._request("/api/status")
 
-    def scan(self) -> list[dict[str, Any]]:
+    def scan(self, known_first: bool) -> list[dict[str, Any]]:
         # Match the dashboard's three-attempt discovery flow. Wi-Fi UDP
         # discovery can legitimately miss one complete scan window.
         for attempt in range(SCAN_MAX_RETRIES):
-            result = self._request("/api/phones/scan", method="POST")
+            # The server only scans the network if no known phone replies.
+            query = "?known=1" if known_first and attempt == 0 else ""
+            result = self._request("/api/phones/scan" + query, method="POST")
             if not isinstance(result, list):
                 raise APIError("AllRelay returned an invalid phone list")
             if result or attempt == SCAN_MAX_RETRIES - 1:
@@ -312,7 +314,7 @@ class AllRelayTray:
             self.set_phone_menu()
             self.status_item.set_label(self.device_status_label())
 
-        self.run_background(self.client.scan, done)
+        self.run_background(lambda: self.client.scan(known_first=not force), done)
 
     def auto_scan(self) -> bool:
         self.maybe_scan()
