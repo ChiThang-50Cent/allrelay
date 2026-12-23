@@ -1,6 +1,7 @@
 package com.allrelay.daemon.audio;
 
 import com.allrelay.daemon.AsyncProcessor;
+import com.allrelay.daemon.device.WifiLowLatency;
 import com.allrelay.daemon.model.Codec;
 import com.allrelay.daemon.model.StreamId;
 import com.allrelay.daemon.util.Ln;
@@ -13,6 +14,7 @@ import android.media.AudioTrack;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
 import android.os.Process;
+import android.os.SystemClock;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -28,6 +30,8 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <p>A receive thread keeps the transport current while a playback thread owns
  * the decoder and AudioTrack.
+ *
+ * <p>The PC sends nothing while it is silent: the track is then paused, so that the phone can sleep.
  */
 public final class AudioReversePlayback implements AsyncProcessor {
 
@@ -49,6 +53,11 @@ public final class AudioReversePlayback implements AsyncProcessor {
     // The AudioTrack buffer absorbs the network jitter: grow it on underrun, shrink it back once the network is stable
     private static final int MIN_BUFFER_FRAMES = 3 * PACKET_FRAMES;
     private static final long BUFFER_SHRINK_DELAY_MS = 5 * 60_000;
+
+    private static final long POLL_TIMEOUT_MS = 50;
+    private static final long IDLE_DELAY_MS = 1000;
+    // The thread is interrupted on stop and at the end of the stream
+    private static final long IDLE_POLL_TIMEOUT_MS = 60_000;
 
     private static final AtomicBoolean playbackActive = new AtomicBoolean(false);
 
@@ -257,6 +266,8 @@ public final class AudioReversePlayback implements AsyncProcessor {
         MediaCodec decoder = null;
         AudioTrack audioTrack = null;
         boolean decoderStarted = false;
+        boolean idle = false;
+        WifiLowLatency.acquire();
         try {
             decoder = createDecoder();
             if (decoder == null) {
@@ -293,11 +304,12 @@ public final class AudioReversePlayback implements AsyncProcessor {
             long inputFed = 0;
             PcmWriter pcmWriter = new PcmWriter(audioTrack, playbackStartThreshold);
             Packet pendingPacket = null;
+            long lastPacketTime = SystemClock.uptimeMillis();
             long lastLogTime = 0;
 
             while (!stopped) {
                 long now = System.currentTimeMillis();
-                if (now - lastLogTime >= 5000) {
+                if (!idle && now - lastLogTime >= 5000) {
                     int bufferSizeFrames = audioTrack.getBufferSizeInFrames();
                     int bufferCapacityFrames = audioTrack.getBufferCapacityInFrames();
                     int underruns = audioTrack.getUnderrunCount();
@@ -321,7 +333,8 @@ public final class AudioReversePlayback implements AsyncProcessor {
 
                 if (pendingPacket == null) {
                     try {
-                        pendingPacket = packetQueue.poll(50, TimeUnit.MILLISECONDS);
+                        boolean waitLong = idle && !receiverFinished.get();
+                        pendingPacket = packetQueue.poll(waitLong ? IDLE_POLL_TIMEOUT_MS : POLL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
                     } catch (InterruptedException e) {
                         if (stopped) {
                             return;
@@ -338,7 +351,21 @@ public final class AudioReversePlayback implements AsyncProcessor {
                             }
                             return;
                         }
+                        if (!idle && SystemClock.uptimeMillis() - lastPacketTime >= IDLE_DELAY_MS) {
+                            idle = true;
+                            pcmWriter.pause();
+                            WifiLowLatency.release();
+                            Ln.i("Speaker: nothing to play, paused");
+                        }
                         continue;
+                    }
+                    lastPacketTime = SystemClock.uptimeMillis();
+                    if (idle) {
+                        idle = false;
+                        WifiLowLatency.acquire();
+                        // The track ran out of data before the pause, this is not caused by the network
+                        lastUnderruns = audioTrack.getUnderrunCount();
+                        Ln.i("Speaker: playing again");
                     }
                     int excess = standingQueue.update(packetQueue.size());
                     pcmWriter.packetsToSkip += excess;
@@ -396,6 +423,9 @@ public final class AudioReversePlayback implements AsyncProcessor {
                 }
             }
         } finally {
+            if (!idle) {
+                WifiLowLatency.release();
+            }
             if (audioTrack != null) {
                 try {
                     audioTrack.stop();
@@ -569,6 +599,17 @@ public final class AudioReversePlayback implements AsyncProcessor {
                 firstSkipped = null;
             }
             writePcm(pcmData);
+        }
+
+        /**
+         * Pause the track once it has played everything. The next packets are buffered again before it restarts.
+         */
+        void pause() {
+            if (playbackStarted) {
+                audioTrack.pause();
+                playbackStarted = false;
+                prefilledBytes = 0;
+            }
         }
 
         void writePcm(byte[] pcmData) throws IOException {

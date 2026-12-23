@@ -104,6 +104,8 @@ The PC sends the packets, with the same header and no codec id:
 1. Two configuration packets: `OpusHead`, then `OpusTags`
 2. Opus packets: 48 kHz stereo, 20 ms, 96 kbps
 
+The PC sends nothing after 5 seconds of silence, until the next sound. When it receives nothing for 1 second, the phone pauses the playback and leaves the Wi-Fi low-latency mode.
+
 ## Control messages
 
 The control connection has no packet header. The messages follow each other in both directions, each one starts with its type (1 byte). They come from the protocol of scrcpy, except type 100.

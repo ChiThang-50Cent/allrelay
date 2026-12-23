@@ -279,8 +279,16 @@ public final class Server {
     }
 
     private static void runStream(Socket socket, AsyncProcessor processor, Runnable captureStop, String streamName) throws Exception {
-        final boolean[] fatal = {false};
         WifiLowLatency.acquire();
+        try {
+            runProcessor(socket, processor, captureStop, streamName);
+        } finally {
+            WifiLowLatency.release();
+        }
+    }
+
+    private static void runProcessor(Socket socket, AsyncProcessor processor, Runnable captureStop, String streamName) throws Exception {
+        final boolean[] fatal = {false};
         try {
             processor.start((fatalError) -> fatal[0] = fatalError);
             try {
@@ -316,7 +324,6 @@ public final class Server {
                         Ln.w(streamName + " capture stop error: " + e.getMessage(), e);
                     }
                 }
-                WifiLowLatency.release();
                 Ln.i(streamName + " stream cleanup done");
             }
         }
@@ -370,7 +377,8 @@ public final class Server {
     private static void runSpeakerStream(Socket socket) throws Exception {
         sendHandshake(socket);
 
-        runStream(socket, new AudioReversePlayback(socket.getInputStream()), null, "Speaker");
+        // It only needs the Wi-Fi low-latency mode while the PC sends audio
+        runProcessor(socket, new AudioReversePlayback(socket.getInputStream()), null, "Speaker");
     }
 
     private static void runControlStream(Socket socket, Options options, CleanUp cleanUp) throws Exception {

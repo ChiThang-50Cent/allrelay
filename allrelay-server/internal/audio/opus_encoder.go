@@ -53,6 +53,17 @@ func OpusTagsPacket(vendor string) []byte {
 	return tags
 }
 
+// IsSilent tells whether nothing can be heard. The lowest bit is ignored, because
+// it may contain the dither of an audio application which plays silence.
+func IsSilent(pcm []int16) bool {
+	for _, sample := range pcm {
+		if sample < -1 || sample > 1 {
+			return false
+		}
+	}
+	return true
+}
+
 type OpusEncoder struct {
 	enc      *C.OpusEncoder
 	channels int

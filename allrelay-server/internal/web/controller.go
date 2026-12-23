@@ -895,6 +895,9 @@ func runSpeakerCapture(ctx context.Context, w io.Writer, onMetrics func(fps, bit
 		// queueFrames*frameMs and prevents PulseAudio capture backlog from
 		// accumulating (the latency-drifts-up-until-toggle symptom).
 		queueFrames = 5 // 5 * 20ms = 100ms max sender buffer
+		// Nothing is sent after this delay of silence, so that the phone stops
+		// playing and leaves the Wi-Fi low-latency mode until the next sound.
+		silenceFrames = 5000 / frameMs
 	)
 	frameSamples := sampleRate * frameMs / 1000 * channels // int16 samples per frame
 	pcmBytes := frameSamples * 2                           // s16le
@@ -998,6 +1001,7 @@ func runSpeakerCapture(ctx context.Context, w io.Writer, onMetrics func(fps, bit
 	pcmBuf := make([]int16, frameSamples)
 	rawBuf := make([]byte, pcmBytes)
 	var frameCount uint64
+	var silentFrames uint64
 	var lastMetricsTime = time.Now()
 	var framesSinceMetrics uint64
 	var bytesSinceMetrics uint64
@@ -1032,39 +1036,49 @@ func runSpeakerCapture(ctx context.Context, w io.Writer, onMetrics func(fps, bit
 			pcmBuf[i] = int16(rawBuf[i*2]) | int16(rawBuf[i*2+1])<<8
 		}
 
-		packet, err := enc.Encode(pcmBuf)
-		if err != nil {
-			slog.Error("Speaker: encode error", "error", err)
-			loopErr = err
-			break
+		frameCount++
+		if !audio.IsSilent(pcmBuf) {
+			if silentFrames >= silenceFrames {
+				slog.Debug("Speaker: sound is back, sending again")
+			}
+			silentFrames = 0
+		} else if silentFrames++; silentFrames == silenceFrames {
+			slog.Debug("Speaker: the PC is silent, not sending anymore")
 		}
 
-		frameCount++
-		pts := frameCount * uint64(frameMs*1000) // microseconds
-		pkt := opusPacket{pts: pts, data: packet}
+		if silentFrames < silenceFrames {
+			packet, err := enc.Encode(pcmBuf)
+			if err != nil {
+				slog.Error("Speaker: encode error", "error", err)
+				loopErr = err
+				break
+			}
+			pts := frameCount * uint64(frameMs*1000) // microseconds
+			pkt := opusPacket{pts: pts, data: packet}
 
-		// Drop-oldest enqueue: if the send queue is full (TCP write stalled),
-		// discard the oldest queued frame to make room. This bounds sender
-		// latency instead of letting it drift upward.
-		select {
-		case queue <- pkt:
-		default:
+			// Drop-oldest enqueue: if the send queue is full (TCP write stalled),
+			// discard the oldest queued frame to make room. This bounds sender
+			// latency instead of letting it drift upward.
 			select {
-			case <-queue:
-				droppedFrames.Add(1)
-				queue <- pkt
+			case queue <- pkt:
 			default:
-				// Extremely unlikely: queue drained between checks; try once more.
 				select {
-				case queue <- pkt:
-				default:
+				case <-queue:
 					droppedFrames.Add(1)
+					queue <- pkt
+				default:
+					// Extremely unlikely: queue drained between checks; try once more.
+					select {
+					case queue <- pkt:
+					default:
+						droppedFrames.Add(1)
+					}
 				}
 			}
-		}
 
-		bytesSinceMetrics += uint64(len(packet))
-		framesSinceMetrics++
+			bytesSinceMetrics += uint64(len(packet))
+			framesSinceMetrics++
+		}
 
 		loopDur := time.Since(iterStart)
 		if loopDur > loopMaxMs {
@@ -1128,8 +1142,7 @@ func runSpeakerCapture(ctx context.Context, w io.Writer, onMetrics func(fps, bit
 			slog.Debug("Speaker stream",
 				"frames", frameCount,
 				"sent", sentFrames.Load(),
-				"dropped", droppedFrames.Load(),
-				"packet_bytes", len(packet))
+				"dropped", droppedFrames.Load())
 		}
 
 		iterStart = time.Now()

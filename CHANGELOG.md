@@ -4,6 +4,7 @@
 
 ### Changed
 - While no phone is connected, the tray asks the phones it already found whether they are still there, and only searches the whole network if none of them replies. **Scan now** always searches the whole network.
+- When the PC plays nothing for a few seconds, the phone stops playing and lets its Wi-Fi sleep until the next sound, instead of using its battery all the time it is connected.
 - Sending the PC audio to the phone uses less CPU.
 - The log is no longer filled by speaker statistics, so it goes back further.
 
