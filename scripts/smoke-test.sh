@@ -55,13 +55,13 @@ fi
 # ─── 4. TCP stream sockets ─────────────────────────────────────
 info "4. TCP connections to phone"
 if [ -n "$IP" ]; then
-    for PORT in 5000 5001 5002 5003 5004; do
-        if ss -t | grep -q "ESTAB.*$IP:$PORT"; then
-            ok "TCP $PORT connected"
-        else
-            warn "TCP $PORT not established (may be inactive stream)"
-        fi
-    done
+    # There is one connection per active stream, all on the same port
+    COUNT=$(ss -tn | grep -c "ESTAB.*$IP:5000" || true)
+    if [ "$COUNT" -gt 0 ]; then
+        ok "$COUNT stream connection(s) on TCP 5000"
+    else
+        warn "No stream connection on TCP 5000 (streams may be inactive)"
+    fi
 else
     warn "Skipping TCP check (no IP)"
 fi

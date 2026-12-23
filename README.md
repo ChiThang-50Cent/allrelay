@@ -20,13 +20,10 @@ AllRelay streams media directly over Wi‑Fi between Android and Ubuntu. The Ubu
 ### Android
 - Capture and control daemon (`daemon/`), bundled in the **AllRelay Android app** and launched only by it
 - After reboot, open the app and tap the power button to launch the daemon
-- Streams:
-  - `:5000` screen
-  - `:5001` camera
-  - `:5002` mic
-  - `:5003` speaker
-  - `:5004` control
-  - `:5009/udp` discovery responder
+- Ports:
+  - `:5000` screen, camera, mic, speaker and control, with one connection for each
+  - `:5000/udp` discovery responder
+  - `:5008` HTTP server of the app, for wireless ADB
 
 ### Ubuntu
 - App Grid launcher and GTK/Ayatana tray client for everyday controls

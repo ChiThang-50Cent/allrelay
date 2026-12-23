@@ -1,15 +1,8 @@
 // Package transport handles TCP connections to the Android AllRelay server.
 //
-// The Android server listens on 5 ports:
-//
-//	base+0 (5000) = video/screen (Android → PC)
-//	base+1 (5001) = camera (Android → PC)
-//	base+2 (5002) = mic (Android → PC)
-//	base+3 (5003) = speaker (PC → Android)
-//	base+4 (5004) = control (bidirectional)
-//
-// Each connection receives a dummy byte (0xAB) from the server
-// after establishment, confirming the connection is alive.
+// The Android server listens on a single port (5000). Each stream has its own
+// connection: the PC first sends the ID of the stream, and the server answers
+// with one byte when the stream is ready, or if it is not allowed.
 package transport
 
 import (
@@ -27,9 +20,18 @@ import (
 )
 
 const (
-	DefaultBasePort = 5000
-	connectTimeout  = 5 * time.Second
-	dummyByte       = 0xAB
+	connectTimeout = 5 * time.Second
+
+	handshakeReady      = 0xAC
+	handshakeNotAllowed = 0x00
+	// Sent by the versions which have one port per stream, whatever the PC sends.
+	handshakeLegacy = 0xAB
+)
+
+// Trying again cannot fix these errors.
+var (
+	errNotAllowed = errors.New("not allowed in the settings of the phone")
+	errLegacy     = errors.New("AllRelay is too old on the phone, update the app and restart it")
 )
 
 // Connection holds all TCP connections to the Android server.
@@ -45,106 +47,30 @@ type Connection struct {
 	control net.Conn
 }
 
-// Connect establishes TCP connections to the Android server on all requested ports.
-// basePort is typically 5000. All connections are made in parallel.
-func Connect(host string, basePort uint16, connectVideo, connectCamera, connectMic, connectSpeaker, connectControl bool) (*Connection, error) {
-	return ConnectContext(context.Background(), host, basePort, connectVideo, connectCamera, connectMic, connectSpeaker, connectControl)
-}
-
-// ConnectContext establishes TCP connections with context cancellation support.
-func ConnectContext(ctx context.Context, host string, basePort uint16, connectVideo, connectCamera, connectMic, connectSpeaker, connectControl bool) (*Connection, error) {
-	if basePort == 0 {
-		basePort = DefaultBasePort
-	}
-
+// Connect opens the requested streams of the phone, in parallel.
+func Connect(ctx context.Context, host string, port uint16, streamIDs ...uint32) (*Connection, error) {
 	type result struct {
-		name string
+		id   uint32
 		conn net.Conn
 		err  error
 	}
-
-	var wg sync.WaitGroup
-	results := make(chan result, 5)
-
-	launch := func(name string, port uint16) {
-		wg.Add(1)
+	results := make(chan result, len(streamIDs))
+	for _, id := range streamIDs {
 		go func() {
-			defer wg.Done()
-			c, err := connectPortContext(ctx, host, port, name)
-			results <- result{name: name, conn: c, err: err}
+			conn, err := ConnectStream(ctx, host, port, id)
+			results <- result{id, conn, err}
 		}()
 	}
-
-	if connectVideo {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			c, err := connectPortWithRetryContext(ctx, host, basePort+0, "video", 6)
-			if err != nil {
-				slog.Error("Video connection failed (mandatory)", "error", err)
-			}
-			results <- result{name: "video", conn: c, err: err}
-		}()
-	}
-	if connectCamera {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			c, err := connectPortWithRetryContext(ctx, host, basePort+1, "camera", 8)
-			if err != nil {
-				slog.Warn("Camera connection failed (optional)", "error", err)
-			}
-			results <- result{name: "camera", conn: c, err: err}
-		}()
-	}
-	if connectMic {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			c, err := connectPortWithRetryContext(ctx, host, basePort+2, "mic", 5)
-			if err != nil {
-				slog.Warn("Mic connection failed (optional)", "error", err)
-			}
-			results <- result{name: "mic", conn: c, err: err}
-		}()
-	}
-	if connectSpeaker {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			c, err := connectPortWithRetryContext(ctx, host, basePort+3, "speaker", 5)
-			if err != nil {
-				slog.Warn("Speaker connection failed", "error", err)
-			}
-			results <- result{name: "speaker", conn: c, err: err}
-		}()
-	}
-	if connectControl {
-		launch("control", basePort+4)
-	}
-
-	go func() {
-		wg.Wait()
-		close(results)
-	}()
 
 	conn := &Connection{host: host}
 	var firstErr error
-	for r := range results {
+	for range streamIDs {
+		r := <-results
+		if r.err == nil {
+			r.err = conn.InstallStream(r.id, r.conn)
+		}
 		if r.err != nil && firstErr == nil {
 			firstErr = r.err
-		}
-		switch r.name {
-		case "video":
-			conn.video = r.conn
-		case "camera":
-			conn.camera = r.conn
-		case "mic":
-			conn.mic = r.conn
-		case "speaker":
-			conn.speaker = r.conn
-		case "control":
-			conn.control = r.conn
 		}
 	}
 
@@ -152,18 +78,23 @@ func ConnectContext(ctx context.Context, host string, basePort uint16, connectVi
 		conn.Close()
 		return nil, firstErr
 	}
-
 	return conn, nil
 }
 
-// connectPortWithRetry attempts to connect to a port with retries.
-// Returns the last error if all attempts fail.
-func connectPortWithRetry(host string, port uint16, name string, maxRetries int) (net.Conn, error) {
-	return connectPortWithRetryContext(context.Background(), host, port, name, maxRetries)
-}
+// ConnectStream opens one stream of the phone. It tries again if the phone is not
+// ready, and aborts promptly on context cancellation.
+func ConnectStream(ctx context.Context, host string, port uint16, id uint32) (net.Conn, error) {
+	var maxRetries int
+	switch id {
+	case protocol.StreamMic, protocol.StreamSpeaker:
+		maxRetries = 5
+	case protocol.StreamScreen, protocol.StreamCamera, protocol.StreamControl:
+		maxRetries = 8
+	default:
+		return nil, fmt.Errorf("unknown stream id: %d", id)
+	}
+	name := protocol.StreamName(id)
 
-// connectPortWithRetryContext connects with retries and aborts promptly on context cancellation.
-func connectPortWithRetryContext(ctx context.Context, host string, port uint16, name string, maxRetries int) (net.Conn, error) {
 	var lastErr error
 	for i := range maxRetries {
 		select {
@@ -172,13 +103,16 @@ func connectPortWithRetryContext(ctx context.Context, host string, port uint16, 
 		default:
 		}
 
-		conn, err := connectPortContext(ctx, host, port, name)
+		conn, err := connectOnce(ctx, host, port, id)
 		if err == nil {
 			return conn, nil
 		}
+		if errors.Is(err, errNotAllowed) || errors.Is(err, errLegacy) {
+			return nil, err
+		}
 		lastErr = err
 		if i < maxRetries-1 {
-			slog.Debug(name+" port not ready, retrying...", "attempt", i+1, "error", err)
+			slog.Debug(name+" stream not ready, retrying...", "attempt", i+1, "error", err)
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -187,19 +121,12 @@ func connectPortWithRetryContext(ctx context.Context, host string, port uint16, 
 		}
 	}
 	slog.Warn(name+" connection failed after retries", "attempts", maxRetries, "error", lastErr)
-	if lastErr == nil {
-		lastErr = fmt.Errorf("%s connection failed: zero retries", name)
-	}
 	return nil, lastErr
 }
 
-// connectPort connects to a single port, reads the dummy byte, and returns the connection.
-func connectPort(host string, port uint16, name string) (net.Conn, error) {
-	return connectPortContext(context.Background(), host, port, name)
-}
-
-// connectPortContext connects to a single port with context cancellation.
-func connectPortContext(ctx context.Context, host string, port uint16, name string) (net.Conn, error) {
+// connectOnce opens a connection, asks for a stream, and waits until it is ready.
+func connectOnce(ctx context.Context, host string, port uint16, id uint32) (net.Conn, error) {
+	name := protocol.StreamName(id)
 	addr := net.JoinHostPort(host, strconv.Itoa(int(port)))
 
 	dialer := net.Dialer{Timeout: connectTimeout}
@@ -210,7 +137,7 @@ func connectPortContext(ctx context.Context, host string, port uint16, name stri
 
 	if tcpConn, ok := conn.(*net.TCPConn); ok {
 		tcpConn.SetNoDelay(true)
-		if name == "speaker" {
+		if id == protocol.StreamSpeaker {
 			tcpConn.SetWriteBuffer(8 * 1024)
 		} else {
 			tcpConn.SetReadBuffer(256 * 1024)
@@ -227,31 +154,34 @@ func connectPortContext(ctx context.Context, host string, port uint16, name stri
 		}
 	}()
 
-	conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+	conn.SetDeadline(time.Now().Add(15 * time.Second))
 
-	dummy := make([]byte, 1)
-	if _, err := io.ReadFull(conn, dummy); err != nil {
+	answer := []byte{byte(id)}
+	_, err = conn.Write(answer)
+	if err == nil {
+		_, err = io.ReadFull(conn, answer)
+	}
+	if err != nil {
 		conn.Close()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("read dummy byte (%s): %w", name, err)
+		return nil, fmt.Errorf("%s handshake: %w", name, err)
 	}
 
-	if dummy[0] != dummyByte {
-		conn.Close()
-		return nil, fmt.Errorf("unexpected dummy byte (%s): 0x%02x", name, dummy[0])
-	}
-
-	conn.SetReadDeadline(time.Time{})
-
-	// Only video port receives device name after dummy byte.
-	// Other ports return immediately to avoid blocking startup.
-	if name != "video" {
+	switch answer[0] {
+	case handshakeReady:
+		conn.SetDeadline(time.Time{})
 		return conn, nil
+	case handshakeNotAllowed:
+		err = errNotAllowed
+	case handshakeLegacy:
+		err = errLegacy
+	default:
+		err = fmt.Errorf("unexpected answer 0x%02x", answer[0])
 	}
-
-	return conn, nil
+	conn.Close()
+	return nil, fmt.Errorf("%s handshake: %w", name, err)
 }
 
 // Close closes all connections.
@@ -487,71 +417,4 @@ func (c *Connection) InstallStream(id uint32, streamConn net.Conn) error {
 		oldConn.Close()
 	}
 	return nil
-}
-
-// ConnectStreamPort connects to a single stream port with retries.
-func ConnectStreamPort(host string, basePort uint16, id uint32) (net.Conn, error) {
-	return ConnectStreamPortContext(context.Background(), host, basePort, id)
-}
-
-// ConnectStreamPortContext connects to a single stream port with context cancellation.
-func ConnectStreamPortContext(ctx context.Context, host string, basePort uint16, id uint32) (net.Conn, error) {
-	var port uint16
-	var name string
-	var retries int
-
-	switch id {
-	case protocol.StreamScreen:
-		port = basePort + 0
-		name = "video"
-		retries = 8
-	case protocol.StreamCamera:
-		port = basePort + 1
-		name = "camera"
-		retries = 8
-	case protocol.StreamMic:
-		port = basePort + 2
-		name = "mic"
-		retries = 5
-	case protocol.StreamSpeaker:
-		port = basePort + 3
-		name = "speaker"
-		retries = 5
-	case protocol.StreamControl:
-		port = basePort + 4
-		name = "control"
-		retries = 8
-	default:
-		return nil, fmt.Errorf("unknown stream id: %d", id)
-	}
-
-	return connectPortWithRetryContext(ctx, host, port, name, retries)
-}
-
-// ReconnectStream re-establishes a single stream connection to the phone.
-// host is the phone IP, basePort is the base port (e.g. 5000).
-// The per-stream port offset is added automatically.
-func (c *Connection) ReconnectStream(host string, basePort uint16, id uint32) error {
-	return c.ReconnectStreamContext(context.Background(), host, basePort, id)
-}
-
-// ReconnectStreamContext re-establishes a single stream connection with context cancellation.
-func (c *Connection) ReconnectStreamContext(ctx context.Context, host string, basePort uint16, id uint32) error {
-	if c == nil {
-		return fmt.Errorf("connection is nil")
-	}
-	c.mu.RLock()
-	if c.closed {
-		c.mu.RUnlock()
-		return fmt.Errorf("connection is closed")
-	}
-	c.mu.RUnlock()
-
-	c.CloseStream(id)
-
-	newConn, err := ConnectStreamPortContext(ctx, host, basePort, id)
-	if err != nil {
-		return fmt.Errorf("reconnect stream %s failed: %w", protocol.StreamName(id), err)
-	}
-	return c.InstallStream(id, newConn)
 }

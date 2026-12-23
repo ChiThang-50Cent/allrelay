@@ -1,8 +1,12 @@
 # Changelog
 
-## Unreleased
+## 2026-12-23 — v0.2.27
+
+**Update both the Ubuntu package and the Android app, then restart AllRelay on the phone.** This version cannot connect to the previous ones.
 
 ### Changed
+- The phone uses a single port, 5000 (TCP and UDP), instead of six. Port 5008 is still used for wireless ADB. The camera, the microphone, the speaker and the screen still have separate connections, so they do not slow each other down.
+- When a stream is not allowed in the settings of the phone, the error is displayed at once instead of after several seconds. The dashboard also tells when the app on the phone is too old.
 - While no phone is connected, the tray asks the phones it already found whether they are still there, and only searches the whole network if none of them replies. **Scan now** always searches the whole network.
 - When the PC plays nothing for a few seconds, the phone stops playing and lets its Wi-Fi sleep until the next sound, instead of using its battery all the time it is connected.
 - Sending the PC audio to the phone uses less CPU.
@@ -11,6 +15,9 @@
 ### Fixed
 - Turning on wireless ADB from the dashboard no longer fails when it was turned off or expired shortly before, or when the phone takes more than 10 seconds to restart it.
 - The camera picture is no longer about one second late on the PC, and it appears faster when the camera is turned on.
+
+### Packaging
+- Debian and Android versions advanced to `0.2.27` with Android `versionCode` 12.
 
 ## 2026-12-23 — v0.2.26
 

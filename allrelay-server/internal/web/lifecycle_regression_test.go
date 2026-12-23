@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/allrelay/allrelay-server/internal/protocol"
 	"github.com/allrelay/allrelay-server/internal/transport"
 )
 
@@ -25,12 +26,8 @@ func TestOfflineConnectFailsTruthfully(t *testing.T) {
 	defer l.Close()
 
 	port := l.Addr().(*net.TCPAddr).Port
-	if port < 3 {
-		t.Skip("ephemeral port too low for base calculation")
-	}
-	basePort := port - 3
 
-	// Accept speaker connection on basePort+3 and immediately close without valid dummy byte
+	// Accept the speaker connection and immediately close it without any handshake
 	go func() {
 		for {
 			conn, err := l.Accept()
@@ -46,7 +43,7 @@ func TestOfflineConnectFailsTruthfully(t *testing.T) {
 
 	body, _ := json.Marshal(map[string]interface{}{
 		"ip":   "127.0.0.1",
-		"port": basePort,
+		"port": port,
 	})
 	req := httptest.NewRequest(http.MethodPost, "/api/connect", bytes.NewReader(body))
 	rec := httptest.NewRecorder()
@@ -74,7 +71,7 @@ func TestPendingStreamCanBeCancelledWithoutStickyActive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	basePort := listener.Addr().(*net.TCPAddr).Port - 1
+	port := listener.Addr().(*net.TCPAddr).Port
 	accepted := make(chan struct{})
 	go func() {
 		conn, err := listener.Accept()
@@ -86,18 +83,14 @@ func TestPendingStreamCanBeCancelledWithoutStickyActive(t *testing.T) {
 		_, _ = io.Copy(io.Discard, conn)
 	}()
 
-	conn, err := transport.ConnectContext(context.Background(), "127.0.0.1", uint16(basePort), false, false, false, false, false)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ws := NewWebServer(DefaultConfig())
 	defer ws.Stop()
 	sc := ws.GetController()
 	sc.mu.Lock()
-	sc.conn = conn
+	sc.conn = &transport.Connection{}
 	sc.connected = true
 	sc.host = "127.0.0.1"
-	sc.port = basePort
+	sc.port = port
 	sc.mu.Unlock()
 
 	response := make(chan *httptest.ResponseRecorder, 1)
@@ -162,10 +155,6 @@ func TestPendingConnectCancelledOnDisconnect(t *testing.T) {
 	defer l.Close()
 
 	port := l.Addr().(*net.TCPAddr).Port
-	if port < 3 {
-		t.Skip("port too low")
-	}
-	basePort := port - 3
 	accepted := make(chan struct{})
 
 	go func() {
@@ -182,7 +171,7 @@ func TestPendingConnectCancelledOnDisconnect(t *testing.T) {
 
 	connectErrCh := make(chan error, 1)
 	go func() {
-		connectErrCh <- ws.GetController().Connect("127.0.0.1", basePort)
+		connectErrCh <- ws.GetController().Connect("127.0.0.1", port)
 	}()
 
 	select {
@@ -248,7 +237,7 @@ func TestSupersededPendingStartClosesPreviousHandshake(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	basePort := listener.Addr().(*net.TCPAddr).Port - 1
+	port := listener.Addr().(*net.TCPAddr).Port
 	accepted := make(chan net.Conn, 2)
 	go func() {
 		for range 2 {
@@ -270,15 +259,11 @@ func TestSupersededPendingStartClosesPreviousHandshake(t *testing.T) {
 		}
 	}
 
-	conn, err := transport.ConnectContext(context.Background(), "127.0.0.1", uint16(basePort), false, false, false, false, false)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ws := NewWebServer(DefaultConfig())
 	defer ws.Stop()
 	sc := ws.GetController()
 	sc.mu.Lock()
-	sc.conn, sc.connected, sc.host, sc.port = conn, true, "127.0.0.1", basePort
+	sc.conn, sc.connected, sc.host, sc.port = &transport.Connection{}, true, "127.0.0.1", port
 	sc.mu.Unlock()
 
 	firstResult := make(chan error, 1)
@@ -302,12 +287,12 @@ func TestSupersededPendingStartClosesPreviousHandshake(t *testing.T) {
 	}
 	peerClosed := make(chan error, 1)
 	go func() {
-		_, err := firstPeer.Read(make([]byte, 1))
+		_, err := io.Copy(io.Discard, firstPeer)
 		peerClosed <- err
 	}()
 	select {
 	case err := <-peerClosed:
-		if err != io.EOF {
+		if err != nil {
 			t.Fatalf("superseded handshake did not close cleanly: %v", err)
 		}
 	case <-time.After(2 * time.Second):
@@ -337,11 +322,7 @@ func TestLaterOFFCancelsRestartWaitingForPreviousWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	basePort := listener.Addr().(*net.TCPAddr).Port - 1
-	conn, err := transport.ConnectContext(context.Background(), "127.0.0.1", uint16(basePort), false, false, false, false, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	port := listener.Addr().(*net.TCPAddr).Port
 	ws := NewWebServer(DefaultConfig())
 	defer ws.Stop()
 	sc := ws.GetController()
@@ -357,7 +338,7 @@ func TestLaterOFFCancelsRestartWaitingForPreviousWorker(t *testing.T) {
 	}
 	defer releaseWorker()
 	sc.mu.Lock()
-	sc.conn, sc.connected, sc.host, sc.port = conn, true, "127.0.0.1", basePort
+	sc.conn, sc.connected, sc.host, sc.port = &transport.Connection{}, true, "127.0.0.1", port
 	camera := sc.streams["camera"]
 	// A previous worker is stopping, but has not acknowledged completion.
 	camera.Running, camera.Active, camera.done, camera.cancel = true, false, oldDone, oldCancel
@@ -419,7 +400,7 @@ func TestLaterOFFCancelsRestartWaitingForPreviousWorker(t *testing.T) {
 }
 
 // TestScreenEarlyFailureReturnsActionableError verifies that if the Android daemon aborts
-// folded startup before sending the dummy handshake byte, ToggleStream("screen", true)
+// folded startup before sending the handshake byte, ToggleStream("screen", true)
 // returns an actionable error, does not mark screen active, and does not enter a black stream state.
 func TestScreenEarlyFailureReturnsActionableError(t *testing.T) {
 	screenListener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -429,9 +410,8 @@ func TestScreenEarlyFailureReturnsActionableError(t *testing.T) {
 	defer screenListener.Close()
 
 	port := screenListener.Addr().(*net.TCPAddr).Port
-	basePort := port // StreamScreen port is basePort + 0
 
-	// Accept screen connection and immediately close without sending dummy byte 0xAB
+	// Accept screen connection and immediately close without sending the handshake
 	// (simulating daemon aborting folded init due to fold state preparation failure)
 	go func() {
 		for {
@@ -447,12 +427,8 @@ func TestScreenEarlyFailureReturnsActionableError(t *testing.T) {
 	defer ws.Stop()
 
 	sc := ws.controller
-	conn, err := transport.ConnectContext(context.Background(), "127.0.0.1", uint16(basePort), false, false, false, false, false)
-	if err != nil {
-		t.Fatal(err)
-	}
 	sc.mu.Lock()
-	sc.conn, sc.connected, sc.host, sc.port = conn, true, "127.0.0.1", basePort
+	sc.conn, sc.connected, sc.host, sc.port = &transport.Connection{}, true, "127.0.0.1", port
 	sc.mu.Unlock()
 
 	err = sc.ToggleStream("screen", true)
@@ -503,7 +479,11 @@ func TestScreenControlReconnectsAfterSocketLoss(t *testing.T) {
 			if err != nil {
 				return
 			}
-			peer.Write([]byte{0xAB})
+			id := make([]byte, 1)
+			if _, err := io.ReadFull(peer, id); err != nil || id[0] != byte(protocol.StreamControl) {
+				t.Errorf("asked for stream %d, error %v", id[0], err)
+			}
+			peer.Write([]byte{0xAC})
 			accepted <- peer
 		}
 	}()
@@ -528,7 +508,7 @@ func TestScreenControlReconnectsAfterSocketLoss(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		sc.maintainScreenControl(ctx, conn, "127.0.0.1", listener.Addr().(*net.TCPAddr).Port-4, 1, hubGeneration, hub)
+		sc.maintainScreenControl(ctx, conn, "127.0.0.1", listener.Addr().(*net.TCPAddr).Port, 1, hubGeneration, hub)
 	}()
 
 	for session := 1; session <= 2; session++ {
@@ -539,7 +519,7 @@ func TestScreenControlReconnectsAfterSocketLoss(t *testing.T) {
 			t.Fatalf("control session %d was not opened", session)
 		}
 		deadline := time.Now().Add(2 * time.Second)
-		for hub.WriteControl([]byte{5}) != nil {
+		for hub.WriteControl([]byte{17}) != nil {
 			if time.Now().After(deadline) {
 				t.Fatalf("control session %d has no route", session)
 			}
@@ -547,7 +527,7 @@ func TestScreenControlReconnectsAfterSocketLoss(t *testing.T) {
 		}
 		peer.SetReadDeadline(time.Now().Add(2 * time.Second))
 		got := make([]byte, 1)
-		if _, err := io.ReadFull(peer, got); err != nil || got[0] != 5 {
+		if _, err := io.ReadFull(peer, got); err != nil || got[0] != 17 {
 			t.Fatalf("control session %d received %x, error %v", session, got, err)
 		}
 		if session == 1 {

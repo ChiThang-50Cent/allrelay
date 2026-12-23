@@ -49,7 +49,6 @@ type PhoneDevice struct {
 // StreamStatus represents the status of a stream
 type StreamStatus struct {
 	Name      string `json:"name"`
-	Port      int    `json:"port"`
 	Active    bool   `json:"active"`
 	FPS       int    `json:"fps,omitempty"`
 	Bitrate   int    `json:"bitrate,omitempty"`
@@ -103,10 +102,10 @@ func NewWebServer(config ServerConfig) *WebServer {
 
 		currentConn: &ConnectionStatus{
 			Streams: []StreamStatus{
-				{Name: "screen", Port: 5000},
-				{Name: "camera", Port: 5001},
-				{Name: "mic", Port: 5002},
-				{Name: "speaker", Port: 5003},
+				{Name: "screen"},
+				{Name: "camera"},
+				{Name: "mic"},
+				{Name: "speaker"},
 			},
 		},
 	}
@@ -325,8 +324,8 @@ func (ws *WebServer) handlePhones(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleScanPhones triggers a UDP subnet scan for AllRelay phones.
-// Android phones listen for discovery queries on UDP port 5009 and reply
-// with their name/base TCP port.
+// Android phones listen for discovery queries on UDP port 5000 and reply
+// with their name and TCP port.
 //
 // With ?known=1, the subnet is only scanned if no phone found before replies.
 func (ws *WebServer) handleScanPhones(w http.ResponseWriter, r *http.Request) {

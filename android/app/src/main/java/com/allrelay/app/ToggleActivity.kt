@@ -183,7 +183,7 @@ class ToggleActivity : Activity() {
     }
 
     private fun requireStarted(config: RootDaemonManager.Config, status: RootDaemonManager.Status) {
-        check(status.running && status.ports.containsAll(config.expectedPorts())) { status.message }
+        check(status.running && status.streams.containsAll(config.expectedStreams())) { status.message }
     }
 
     private fun runAction(busyText: Int, failureTitle: Int, action: () -> Unit) {

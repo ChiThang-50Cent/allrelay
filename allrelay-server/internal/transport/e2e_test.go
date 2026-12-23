@@ -1,8 +1,10 @@
 package transport_test
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"testing"
@@ -13,29 +15,23 @@ import (
 )
 
 // TestE2EMultiStream is a full end-to-end integration test:
-// 1. Starts mock Android servers on 4 ports
+// 1. Starts a mock Android server
 // 2. Connects the AllRelay Go client
 // 3. Sends tagged test packets on each stream
 // 4. Verifies all packets are received and routed correctly
 func TestE2EMultiStream(t *testing.T) {
-	const basePort uint16 = 15500
-
-	// Start mock servers
-	streamNames := []string{"screen", "camera", "mic", "speaker"}
 	streamIDs := []uint32{0x01, 0x02, 0x03, 0x04}
 
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
 	var wg sync.WaitGroup
-
-	for i := 0; i < 4; i++ {
-		port := basePort + uint16(i)
-		listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-		if err != nil {
-			t.Fatalf("Listen %s: %v", streamNames[i], err)
-		}
-		defer listener.Close()
-
+	for range streamIDs {
 		wg.Add(1)
-		go func(idx int, name string, streamID uint32) {
+		go func() {
 			defer wg.Done()
 			conn, err := listener.Accept()
 			if err != nil {
@@ -43,35 +39,30 @@ func TestE2EMultiStream(t *testing.T) {
 			}
 			defer conn.Close()
 
-			// Send dummy byte
-			conn.Write([]byte{0xAB})
-
-			// Video port (basePort+0) also sends 64-byte device name
-			if idx == 0 {
-				deviceName := make([]byte, 64)
-				copy(deviceName, []byte("TestDevice\x00"))
-				conn.Write(deviceName)
+			id := make([]byte, 1)
+			if _, err := io.ReadFull(conn, id); err != nil {
+				return
 			}
+			conn.Write([]byte{0xAC})
 
 			// Send a tagged test packet
-			payload := fmt.Sprintf("HELLO_FROM_%s", name)
+			streamID := uint32(id[0])
+			payload := fmt.Sprintf("HELLO_FROM_%s", protocol.StreamName(streamID))
 			header := make([]byte, 16)
 			binary.BigEndian.PutUint32(header[0:4], streamID)
-			binary.BigEndian.PutUint64(header[4:12], uint64(idx*1000))
+			binary.BigEndian.PutUint64(header[4:12], uint64(streamID*1000))
 			binary.BigEndian.PutUint32(header[12:16], uint32(len(payload)))
 			conn.Write(header)
 			conn.Write([]byte(payload))
 
 			// Keep connection alive briefly
 			time.Sleep(200 * time.Millisecond)
-		}(i, streamNames[i], streamIDs[i])
+		}()
 	}
 
-	// Give servers time to start
-	time.Sleep(50 * time.Millisecond)
-
 	// Connect client
-	conn, err := transport.Connect("127.0.0.1", basePort, true, true, true, true, false)
+	port := uint16(listener.Addr().(*net.TCPAddr).Port)
+	conn, err := transport.Connect(context.Background(), "127.0.0.1", port, streamIDs...)
 	if err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}

@@ -8,31 +8,41 @@ All integers are big-endian.
 
 | Port | Use | Direction |
 |---|---|---|
-| 5000 | Screen, H.264 | phone → PC |
-| 5001 | Camera, H.264 | phone → PC |
-| 5002 | Microphone, Opus | phone → PC |
-| 5003 | Speaker, Opus | PC → phone |
-| 5004 | Control | both |
+| 5000 | All the streams, see below | both |
+| 5000/udp | Discovery | both |
 | 5008 | HTTP server of the Android app: health and wireless ADB | PC → phone |
-| 5009/udp | Discovery | both |
 
-The phone only listens on the ports of the streams allowed in the settings of the app. Each port serves one client at a time; the next one waits for its handshake.
+| Stream id | Stream | Direction |
+|---|---|---|
+| 1 | Screen, H.264 | phone → PC |
+| 2 | Camera, H.264 | phone → PC |
+| 3 | Microphone, Opus | phone → PC |
+| 4 | Speaker, Opus | PC → phone |
+| 5 | Control | both |
+
+The phone only offers the streams allowed in the settings of the app. Each stream serves one client at a time; the next one waits for its handshake.
+
+Up to version 0.2.26, each stream had its own port (5000 to 5004) and the discovery used 5009/udp. These versions cannot connect to the next ones.
 
 ## Discovery
 
-The PC sends `{"query":"allrelay"}` to UDP port 5009 of the addresses of its subnet. The phone answers to the source port:
+The PC sends `{"query":"allrelay"}` to UDP port 5000 of the addresses of its subnet. The phone answers to the source port:
 
 ```json
-{"name": "Galaxy Z Flip3 5G", "port": 5000}
+{"name": "Galaxy Z Flip3 5G", "port": 5000, "streams": [1, 2, 3, 4, 5]}
 ```
 
-`port` is the port of the screen; the other streams use the next ones. The PC sends the same query to the connected phone to know whether it still responds. While no phone is connected, the tray also sends it to the phones found before, and the subnet is only scanned again if none of them answers.
+`port` is the TCP port of the streams, and `streams` the ids of the ones offered. The Android app sends the same query to its own phone, to know whether the daemon runs with the streams allowed in its settings. The PC sends the same query to the connected phone to know whether it still responds. While no phone is connected, the tray also sends it to the phones found before, and the subnet is only scanned again if none of them answers.
 
 ## Connection
 
 1. The PC opens a TCP connection, with a timeout of 5 seconds.
-2. The phone sends the byte `0xAB` once the stream is ready to start. For the screen, this is after a folded phone is switched to its opened state.
-3. The PC waits up to 15 seconds for this byte. It makes up to 5 attempts (microphone, speaker) or 8 attempts (screen, camera, control), and waits 0.5 s longer after each failure.
+2. The PC sends the stream id, in 1 byte. The phone closes the connection if it does not receive it within 5 seconds.
+3. The phone answers with 1 byte:
+   - `0xAC` once the stream is ready to start. For the screen, this is after a folded phone is switched to its opened state.
+   - `0x00` if the stream is not offered. It then closes the connection.
+   - The versions up to 0.2.26 send `0xAB`. The PC then asks to update the app.
+4. The PC waits up to 15 seconds for this byte. It makes up to 5 attempts (microphone, speaker) or 8 attempts (screen, camera, control), and waits 0.5 s longer after each failure, except if the stream is not offered or the app is too old.
 
 `POST /api/connect` only opens the speaker. The other streams are opened when they are turned on. The control connection follows the screen: it is opened with it, and opened again every second if it is lost.
 
@@ -82,7 +92,7 @@ A session packet gives the size of the video. It has no payload and another layo
 Start of a screen stream of 384×1080:
 
 ```text
-AB                                                   handshake
+AC                                                   handshake
 00000001 0000000000000000 00000004 68323634          codec id, "h264"
 00000001 80000000 00000180 00000438                  session, 384×1080
 00000001 4000000000000000 <size>   <SPS, PPS>        configuration

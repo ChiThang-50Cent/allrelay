@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	beaconPort  = 5009
+	beaconPort  = 5000
 	queryStr    = `{"query":"allrelay"}`
 	scanTimeout = 3 * time.Second
 	// retransmitCadence spreads query packets across the scan window to beat
@@ -69,12 +69,12 @@ func (s *Scanner) Scan() ([]Phone, error) {
 	}
 
 	// Bind an ephemeral port (:0) with SO_REUSEADDR. We used to bind
-	// beaconPort (5009) which collides with whatever else holds that port
+	// beaconPort which collides with whatever else holds that port
 	// (another scan-in-progress, a locally running phone responder, scrcpy
 	// server on the host, etc.), causing the 2nd+ Scan to silently fall
 	// back to an empty cache — the "must retry several times" symptom.
 	// The phone replies to the source port of our query, which Go assigns
-	// automatically, so we do not need to listen on 5009.
+	// automatically, so we do not need to listen on beaconPort.
 	lc := net.ListenConfig{Control: setReuseAddr}
 	conn, err := lc.ListenPacket(context.Background(), "udp4", "0.0.0.0:0")
 	if err != nil {

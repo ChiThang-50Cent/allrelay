@@ -1,22 +1,25 @@
 // mock-android-server: Simulates an AllRelay Android server for end-to-end testing.
 //
-// Starts TCP listeners on ports 15000-15004, sends dummy data with proper
-// 16-byte headers on each connection, mimicking the real Android server behavior.
+// Listens on TCP port 5000, and sends dummy data with proper 16-byte headers on
+// each connection, mimicking the real Android server behavior.
 //
 // Usage: go run ./cmd/mock-android-server/
-// Then in another terminal: ./bin/allrelay-server --host 127.0.0.1 --port 15000
+// Then in another terminal: ./bin/allrelay-server --host 127.0.0.1
 package main
 
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"time"
+
+	"github.com/allrelay/allrelay-server/internal/protocol"
 )
 
-const basePort = 15000
-const dummyByte = 0xAB
+const address = "127.0.0.1:5000"
+const handshakeReady = 0xAC
 
 // Packet header helpers (matching the real protocol)
 const (
@@ -33,11 +36,17 @@ func makeHeader(streamID uint32, pts uint64, flags uint64, payloadSize uint32) [
 	return buf
 }
 
-func handleConnection(conn net.Conn, streamID uint32, name string) {
+func handleConnection(conn net.Conn) {
 	defer conn.Close()
 
-	// Send dummy byte (like Android server does)
-	conn.Write([]byte{dummyByte})
+	// The client chooses the stream, then waits until it is ready
+	id := make([]byte, 1)
+	if _, err := io.ReadFull(conn, id); err != nil {
+		return
+	}
+	streamID := uint32(id[0])
+	name := protocol.StreamName(streamID)
+	conn.Write([]byte{handshakeReady})
 
 	fmt.Printf("[%s] client connected from %s\n", name, conn.RemoteAddr())
 
@@ -83,42 +92,21 @@ func handleConnection(conn net.Conn, streamID uint32, name string) {
 	}
 }
 
-func startServer(offset uint16, streamID uint32, name string) {
-	port := basePort + offset
-	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+func main() {
+	listener, err := net.Listen("tcp", address)
 	if err != nil {
-		fmt.Printf("[%s] Failed to listen on %d: %v\n", name, port, err)
+		fmt.Printf("Failed to listen: %v\n", err)
 		return
 	}
-	defer listener.Close()
-	fmt.Printf("[%s] listening on port %d\n", name, port)
+	fmt.Printf("AllRelay mock Android server listening on %s. Press Ctrl+C to stop.\n", address)
+	fmt.Println("Test with: ./bin/allrelay-server --host 127.0.0.1")
 
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
-			fmt.Printf("[%s] Accept error: %v\n", name, err)
+			fmt.Printf("Accept error: %v\n", err)
 			return
 		}
-		go handleConnection(conn, streamID, name)
+		go handleConnection(conn)
 	}
-}
-
-func main() {
-	fmt.Println("=== AllRelay Mock Android Server ===")
-	fmt.Printf("Base port: %d\n", basePort)
-	fmt.Println()
-
-	// Start all 4 stream servers
-	go startServer(0, 0x00000001, "screen")
-	go startServer(1, 0x00000002, "camera")
-	go startServer(2, 0x00000003, "mic")
-	go startServer(3, 0x00000004, "speaker")
-
-	fmt.Println("All streams listening. Press Ctrl+C to stop.")
-	fmt.Println()
-	fmt.Println("Test with:")
-	fmt.Printf("  ./bin/allrelay-server --host 127.0.0.1 --port %d\n", basePort)
-
-	// Run forever
-	select {}
 }

@@ -18,7 +18,7 @@ import java.util.Locale;
 public class Options {
 
     private Ln.Level logLevel = Ln.Level.DEBUG;
-    private int wifiPort = 5000; // base port, there is one port per stream
+    private int wifiPort = 5000; // TCP for the streams, UDP for the discovery
 
     private boolean video = true; // screen
     private boolean cameraEnabled = false;

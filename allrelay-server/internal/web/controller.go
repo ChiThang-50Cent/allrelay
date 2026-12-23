@@ -57,7 +57,6 @@ type ServerController struct {
 
 type StreamController struct {
 	Name    string
-	Port    int
 	Active  bool
 	Running bool
 	FPS     int
@@ -80,11 +79,11 @@ func NewServerController(webServer *WebServer) *ServerController {
 	}
 
 	// Initialize streams
-	sc.streams["screen"] = &StreamController{Name: "screen", Port: 5000}
-	sc.streams["camera"] = &StreamController{Name: "camera", Port: 5001}
-	sc.streams["mic"] = &StreamController{Name: "mic", Port: 5002}
-	sc.streams["speaker"] = &StreamController{Name: "speaker", Port: 5003}
-	sc.streams["control"] = &StreamController{Name: "control", Port: 5004}
+	sc.streams["screen"] = &StreamController{Name: "screen"}
+	sc.streams["camera"] = &StreamController{Name: "camera"}
+	sc.streams["mic"] = &StreamController{Name: "mic"}
+	sc.streams["speaker"] = &StreamController{Name: "speaker"}
+	sc.streams["control"] = &StreamController{Name: "control"}
 
 	return sc
 }
@@ -114,12 +113,7 @@ func (sc *ServerController) Connect(host string, port int) error {
 	slog.Info("Connecting to phone", "host", host, "port", port)
 
 	// Dial initial speaker stream (PC → phone audio) outside sc.mu with cancellation.
-	conn, err := transport.ConnectContext(ctx, host, uint16(port),
-		false, // video (screen)
-		false, // camera
-		false, // mic
-		true,  // speaker
-		false) // control
+	conn, err := transport.Connect(ctx, host, uint16(port), protocol.StreamSpeaker)
 	if err != nil {
 		sc.mu.Lock()
 		if sc.connectGen == gen {
@@ -436,7 +430,7 @@ func (sc *ServerController) startStream(name string, streamID uint32) error {
 	var newSocket net.Conn
 	if needsDial {
 		var dialErr error
-		newSocket, dialErr = transport.ConnectStreamPortContext(ctx, host, uint16(port), streamID)
+		newSocket, dialErr = transport.ConnectStream(ctx, host, uint16(port), streamID)
 		if dialErr != nil {
 			cancel()
 			sc.mu.Lock()
@@ -703,7 +697,7 @@ func (sc *ServerController) runScreenControl(ctx context.Context, conn *transpor
 	conn.CloseStream(protocol.StreamControl)
 	sc.controlMu.Unlock()
 
-	controlSocket, err := transport.ConnectStreamPortContext(ctx, host, uint16(port), protocol.StreamControl)
+	controlSocket, err := transport.ConnectStream(ctx, host, uint16(port), protocol.StreamControl)
 	if err != nil {
 		slog.Warn("Control: connection failed", "error", err)
 		return true
@@ -865,7 +859,6 @@ func (sc *ServerController) GetStreamStatus() []StreamStatus {
 		if s, ok := sc.streams[name]; ok {
 			statuses[i] = StreamStatus{
 				Name:      s.Name,
-				Port:      s.Port,
 				Active:    s.Active,
 				FPS:       s.FPS,
 				Bitrate:   s.Bitrate,

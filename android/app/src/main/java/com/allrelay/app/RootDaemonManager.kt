@@ -9,6 +9,7 @@ import java.net.InetAddress
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import org.json.JSONObject
 
 object RootDaemonManager {
     private const val SERVER_ASSET_NAME = "allrelay.jar"
@@ -22,7 +23,8 @@ object RootDaemonManager {
     private const val CAMERA_SAFE_VIDEO_BIT_RATE = 3_000_000
     private const val SCREEN_VIDEO_BIT_RATE = 16_000_000
     const val ADB_TCP_DEFAULT_PORT = 5555
-    private const val DISCOVERY_PORT = 5009
+    // TCP for the streams, UDP for the discovery
+    private const val DAEMON_PORT = 5000
     private const val DISCOVERY_TIMEOUT_MS = 500
 
     private const val ADB_KEYS_DIRECTORY = "/data/misc/adb"
@@ -40,21 +42,22 @@ object RootDaemonManager {
             require(screen || camera || mic || speaker) { "Enable at least one stream" }
         }
 
-        fun expectedPorts(): Set<Int> = buildSet {
+        /** The IDs of the streams the daemon must offer (see StreamId in the daemon). */
+        fun expectedStreams(): Set<Int> = buildSet {
             if (screen) {
-                add(5000)
-                add(5004)
+                add(1)
+                add(5) // control
             }
-            if (camera) add(5001)
-            if (mic) add(5002)
-            if (speaker) add(5003)
+            if (camera) add(2)
+            if (mic) add(3)
+            if (speaker) add(4)
         }
     }
 
     data class Status(
         val running: Boolean,
         val pid: String?,
-        val ports: Set<Int>,
+        val streams: Set<Int>,
         val message: String,
         val logTail: String,
     )
@@ -81,7 +84,7 @@ object RootDaemonManager {
         config.validate()
 
         val existing = status(config)
-        if (existing.running && existing.ports.containsAll(config.expectedPorts())) {
+        if (existing.running && existing.streams.containsAll(config.expectedStreams())) {
             return existing.copy(message = "Daemon already running")
         }
 
@@ -116,7 +119,7 @@ object RootDaemonManager {
             return Status(
                 running = false,
                 pid = null,
-                ports = emptySet(),
+                streams = emptySet(),
                 message = "Start failed: ${result.stderr.ifBlank { result.stdout }.trim()}",
                 logTail = readLogTail(),
             )
@@ -125,7 +128,7 @@ object RootDaemonManager {
         repeat(10) {
             Thread.sleep(1000)
             val status = status(config)
-            if (status.running && status.ports.containsAll(config.expectedPorts())) {
+            if (status.running && status.streams.containsAll(config.expectedStreams())) {
                 return status.copy(message = "Daemon running")
             }
         }
@@ -329,62 +332,59 @@ object RootDaemonManager {
         val pid = pidResult.stdout.trim().takeIf { it.isNotEmpty() }
         val running = pid != null
 
-        val portsResult = runSu(
-            "for p in 5000 5001 5002 5003 5004; do ss -tln 2>/dev/null | grep -q \":\$p\" && echo PORT:\$p; done",
-            timeoutSeconds = 5
-        )
-        val ports = portsResult.stdout.lineSequence()
-            .filter { it.startsWith("PORT:") }
-            .mapNotNull { it.substringAfter(":").trim().toIntOrNull() }
-            .toSet()
+        val offered = queryDaemonStreams()
+        val streams = offered.orEmpty()
 
         val rootAvailable = rooted ?: hasRoot()
-        val expected = config?.expectedPorts().orEmpty()
-        val hasDaemonPorts = ports.intersect(setOf(5000, 5001, 5002, 5003, 5004)).isNotEmpty()
+        val expected = config?.expectedStreams().orEmpty()
         val message = when {
             !rootAvailable -> "Root unavailable"
-            running && expected.isNotEmpty() && !ports.containsAll(expected) -> "Process up, waiting for ports ${expected.sorted()}"
+            running && !streams.containsAll(expected) -> "Process up, waiting for streams ${expected.sorted()}"
             running -> "Daemon running${pid?.let { " (pid $it)" } ?: ""}"
-            hasDaemonPorts -> "Daemon ports detected (process lookup failed)"
+            offered != null -> "Daemon detected (process lookup failed)"
             else -> "Daemon stopped"
         }
 
-        val effectiveRunning = running || hasDaemonPorts
-
         return Status(
-            running = effectiveRunning,
+            running = running || offered != null,
             pid = pid,
-            ports = ports,
+            streams = streams,
             message = message,
             logTail = readLogTail(),
         )
+    }
+
+    /** Ask the daemon which streams it offers, or return null if it does not answer. */
+    private fun queryDaemonStreams(): Set<Int>? {
+        val query = "{\"query\":\"allrelay\"}".toByteArray(StandardCharsets.UTF_8)
+        val response = ByteArray(256)
+        return try {
+            DatagramSocket().use { socket ->
+                socket.soTimeout = DISCOVERY_TIMEOUT_MS
+                socket.send(DatagramPacket(query, query.size, InetAddress.getLoopbackAddress(), DAEMON_PORT))
+                val packet = DatagramPacket(response, response.size)
+                socket.receive(packet)
+                val streams = JSONObject(String(packet.data, 0, packet.length, StandardCharsets.UTF_8)).getJSONArray("streams")
+                (0 until streams.length()).mapTo(mutableSetOf()) { streams.getInt(it) }
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     // The daemon's UDP discovery responder is readable by the app UID, unlike
     // process and socket tables. Use it for automatic UI refreshes so they do
     // not invoke su or trigger a root notification.
     fun statusWithoutRoot(): Status {
-        val query = "{\"query\":\"allrelay\"}".toByteArray(StandardCharsets.UTF_8)
-        val response = ByteArray(256)
-        val daemonReachable = try {
-            DatagramSocket().use { socket ->
-                socket.soTimeout = DISCOVERY_TIMEOUT_MS
-                socket.send(DatagramPacket(query, query.size, InetAddress.getLoopbackAddress(), DISCOVERY_PORT))
-                val packet = DatagramPacket(response, response.size)
-                socket.receive(packet)
-                String(packet.data, 0, packet.length, StandardCharsets.UTF_8)
-                    .contains("\"port\":")
-            }
-        } catch (_: Exception) {
-            false
-        }
+        val streams = queryDaemonStreams()
+        val daemonReachable = streams != null
 
         return Status(
             running = daemonReachable,
             pid = null,
-            ports = emptySet(),
+            streams = streams.orEmpty(),
             message = if (daemonReachable) {
-                "Daemon reachable via local discovery; tap Refresh for PID, ports, and logs"
+                "Daemon reachable via local discovery; tap Refresh for PID and logs"
             } else {
                 "Discovery did not confirm the daemon; tap Refresh for root-verified status"
             },
@@ -401,9 +401,9 @@ object RootDaemonManager {
 pkill -9 -f '$KILL_PATTERN' >/dev/null 2>&1 || true
 sleep 2
 
-if [ "${'$'}(ss -tln 2>/dev/null | grep -E ':5000|:5001|:5002|:5003|:5004' | wc -l)" -gt 0 ]; then
-  echo 'WARNING: ports still in use after kill' >> '$ROOT_LOG_PATH'
-  fuser -k 5000/tcp 5001/tcp 5002/tcp 5003/tcp 5004/tcp 2>/dev/null || true
+if ss -tln 2>/dev/null | grep -q ':$DAEMON_PORT '; then
+  echo 'WARNING: port still in use after kill' >> '$ROOT_LOG_PATH'
+  fuser -k $DAEMON_PORT/tcp 2>/dev/null || true
 fi
 
 rm -f '$ROOT_LOG_PATH'
@@ -419,7 +419,7 @@ CLASSPATH=$DAEMON_JAR_PATH exec app_process / $DAEMON_CLASS \
   log_level=info \
   video=${config.screen} \
   audio=${config.mic} \
-  wifi_port=5000 \
+  wifi_port=$DAEMON_PORT \
   speaker_enabled=${config.speaker} \
   camera_enabled=${config.camera} \
 ${screenTuningArgs}${cameraTuningArgs}  control=${config.screen} \

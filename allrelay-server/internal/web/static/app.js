@@ -379,7 +379,9 @@ async function handleConnect(ip) {
     } catch (error) {
         // The previous phone, if any, is disconnected.
         await loadStatus();
-        showConnectionError(`Couldn't connect to ${ip}. Check that AllRelay is turned on, then try again.`);
+        showConnectionError(error.message?.includes('too old on the phone')
+            ? `AllRelay is too old on ${ip}. Update the app on the phone, then restart AllRelay in its settings.`
+            : `Couldn't connect to ${ip}. Check that AllRelay is turned on, then try again.`);
     } finally {
         connectionAction = null;
         ui.connectingIp = null;
@@ -520,7 +522,7 @@ async function handleToggleStream(streamName, active) {
             closeRemotePopup();
         }
         const label = STREAM_LABELS[streamName];
-        if (active && error.message?.includes('connection refused')) {
+        if (active && error.message?.includes('not allowed in the settings')) {
             showError(`The phone doesn't allow it. Check that the ${label} is turned on in the settings of AllRelay on the phone.`);
         } else {
             showError(`Couldn't turn ${active ? 'on' : 'off'} the ${label}: ${error.message || 'unknown error'}`);

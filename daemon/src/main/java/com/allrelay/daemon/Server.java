@@ -41,18 +41,19 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class Server {
 
-    // Offsets from the base port
-    private static final int PORT_OFFSET_SCREEN = 0;
-    private static final int PORT_OFFSET_CAMERA = 1;
-    private static final int PORT_OFFSET_MIC = 2;
-    private static final int PORT_OFFSET_SPEAKER = 3;
-    private static final int PORT_OFFSET_CONTROL = 4;
-
-    private static final int HANDSHAKE_BYTE = 0xAB;
+    // 0xAB was sent by the versions which had one port per stream
+    private static final int HANDSHAKE_READY = 0xAC;
+    private static final int HANDSHAKE_NOT_ALLOWED = 0x00;
     private static final int RETRY_DELAY_MS = 500;
+    // The PC sends the stream ID as soon as it is connected
+    private static final int STREAM_ID_TIMEOUT_MS = 5000;
 
     // Close a connection when the PC did not answer for that time. It may take longer if the phone sleeps, because the timers of the kernel are
     // suspended.
@@ -72,77 +73,133 @@ public final class Server {
         void handle(Socket socket) throws Exception;
     }
 
+    /**
+     * A stream serves its clients one at a time, on its own thread, so a failing stream never stops the others.
+     */
+    private static final class Stream {
+        private final String name;
+        private final ClientHandler handler;
+        private final ExecutorService executor;
+
+        Stream(String name, ClientHandler handler) {
+            this.name = name;
+            this.handler = handler;
+            executor = Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, name.toLowerCase(Locale.ENGLISH) + "-daemon");
+                thread.setDaemon(true);
+                return thread;
+            });
+        }
+    }
+
     private Server() {
         // not instantiable
     }
 
-    /**
-     * Listen on one port per enabled stream. Each one accepts its clients on its own thread, so a failing stream never stops the others.
-     */
     private static void startStreams(Options options, CleanUp cleanUp) {
         int port = options.getWifiPort();
         Ln.i("Streams: screen=" + options.getVideo() + " camera=" + options.isCameraEnabled() + " mic=" + options.getAudio() + " speaker="
                 + options.isSpeakerEnabled() + " control=" + options.getControl() + " port=" + port);
 
-        // Let the PC discover this phone
-        startUdpResponder(port);
-
+        Map<Integer, Stream> streams = new TreeMap<>();
         if (options.getVideo()) {
-            listen("Screen", port + PORT_OFFSET_SCREEN, socket -> runScreenStream(socket, options, cleanUp));
+            streams.put(StreamId.SCREEN.getId(), new Stream("Screen", socket -> runScreenStream(socket, options, cleanUp)));
         }
         if (options.isCameraEnabled()) {
-            listen("Camera", port + PORT_OFFSET_CAMERA, socket -> runCameraStream(socket, options));
+            streams.put(StreamId.CAMERA.getId(), new Stream("Camera", socket -> runCameraStream(socket, options)));
         }
         if (options.getAudio()) {
-            listen("Mic", port + PORT_OFFSET_MIC, socket -> runMicStream(socket, options));
+            streams.put(StreamId.MIC.getId(), new Stream("Mic", socket -> runMicStream(socket, options)));
         }
         if (options.isSpeakerEnabled()) {
-            listen("Speaker", port + PORT_OFFSET_SPEAKER, Server::runSpeakerStream);
+            streams.put(StreamId.SPEAKER.getId(), new Stream("Speaker", Server::runSpeakerStream));
         }
         if (options.getControl()) {
-            listen("Control", port + PORT_OFFSET_CONTROL, socket -> runControlStream(socket, options, cleanUp));
+            streams.put(StreamId.CONTROL.getId(), new Stream("Control", socket -> runControlStream(socket, options, cleanUp)));
         }
-    }
 
-    /**
-     * Serve the clients of a port, one at a time, on a new background thread.
-     */
-    private static void listen(String name, int port, ClientHandler handler) {
-        Thread thread = new Thread(() -> {
+        startDaemonThread("accept", () -> {
+            ServerSocket serverSocket = bind(port);
+            // Only once the streams are available, let the PC and the Android app discover them
+            startUdpResponder(port, streams);
             while (true) {
-                try (ServerSocket serverSocket = new ServerSocket()) {
-                    serverSocket.setReuseAddress(true);
-                    serverSocket.bind(new InetSocketAddress(port));
-                    Ln.i(name + " daemon listening on port " + port);
-                    while (true) {
-                        serveClient(name, serverSocket, handler);
-                    }
+                try {
+                    Socket socket = serverSocket.accept();
+                    // Do not let a client which sends nothing block the others
+                    startDaemonThread("handshake", () -> dispatch(socket, streams));
                 } catch (IOException e) {
-                    Ln.e(name + " daemon bind failed: " + e.getMessage(), e);
+                    Ln.e("Could not accept a client", e);
                     SystemClock.sleep(RETRY_DELAY_MS);
                 }
             }
-        }, name.toLowerCase(Locale.ENGLISH) + "-daemon");
+        });
+    }
+
+    private static void startDaemonThread(String name, Runnable runnable) {
+        Thread thread = new Thread(runnable, name);
         thread.setDaemon(true);
         thread.start();
     }
 
-    private static void serveClient(String name, ServerSocket serverSocket, ClientHandler handler) {
-        try (Socket socket = serverSocket.accept()) {
+    private static ServerSocket bind(int port) {
+        while (true) {
+            try {
+                ServerSocket serverSocket = new ServerSocket();
+                serverSocket.setReuseAddress(true);
+                serverSocket.bind(new InetSocketAddress(port));
+                Ln.i("Listening on port " + port);
+                return serverSocket;
+            } catch (IOException e) {
+                Ln.e("Could not listen on port " + port, e);
+                SystemClock.sleep(RETRY_DELAY_MS);
+            }
+        }
+    }
+
+    /**
+     * Read which stream the client asks for, and let this stream serve it once the previous client is gone.
+     */
+    private static void dispatch(Socket socket, Map<Integer, Stream> streams) {
+        try {
             socket.setTcpNoDelay(true);
             setTimeouts(socket);
-            Ln.i(name + " client connected from " + socket.getRemoteSocketAddress());
-            handler.handle(socket);
-            Ln.i(name + " stream ended, accepting next connection...");
+            socket.setSoTimeout(STREAM_ID_TIMEOUT_MS);
+            int id = socket.getInputStream().read();
+            socket.setSoTimeout(0);
+
+            Stream stream = streams.get(id);
+            if (stream != null) {
+                stream.executor.execute(() -> serveClient(stream, socket));
+                return;
+            }
+            Ln.w("Stream " + id + " refused to " + socket.getRemoteSocketAddress());
+            if (id != -1) {
+                sendHandshake(socket, HANDSHAKE_NOT_ALLOWED);
+            }
         } catch (Exception e) {
-            Ln.e(name + " daemon stream error: " + e.getMessage(), e);
+            Ln.w("Handshake failed: " + e.getMessage());
+        }
+        try {
+            socket.close();
+        } catch (IOException e) {
+            // ignore
+        }
+    }
+
+    private static void serveClient(Stream stream, Socket clientSocket) {
+        try (Socket socket = clientSocket) {
+            Ln.i(stream.name + " client connected from " + socket.getRemoteSocketAddress());
+            stream.handler.handle(socket);
+            Ln.i(stream.name + " stream ended, accepting next connection...");
+        } catch (Exception e) {
+            Ln.e(stream.name + " daemon stream error: " + e.getMessage(), e);
             SystemClock.sleep(RETRY_DELAY_MS);
         }
     }
 
     /**
      * If the PC disappears without closing the connection (the Wi-Fi is lost for example), writing would block for many minutes and reading forever,
-     * during which the port could not serve any other client.
+     * during which the stream could not serve any other client.
      */
     private static void setTimeouts(Socket socket) throws IOException, ErrnoException {
         // A timeout for reading would not be correct: the PC sends nothing on the control stream while the user does nothing
@@ -160,8 +217,12 @@ public final class Server {
      * Tell the client that the stream is ready.
      */
     private static void sendHandshake(Socket socket) throws IOException {
+        sendHandshake(socket, HANDSHAKE_READY);
+    }
+
+    private static void sendHandshake(Socket socket, int answer) throws IOException {
         OutputStream outputStream = socket.getOutputStream();
-        outputStream.write(HANDSHAKE_BYTE);
+        outputStream.write(answer);
         outputStream.flush();
     }
 
@@ -239,18 +300,19 @@ public final class Server {
     }
 
     /** UDP discovery responder — listens for queries, responds with phone info. */
-    private static void startUdpResponder(int port) {
+    private static void startUdpResponder(int port, Map<Integer, Stream> streams) {
         new Thread(() -> {
             java.net.DatagramSocket socket = null;
             try {
                 socket = new java.net.DatagramSocket(null);
                 socket.setReuseAddress(true);
                 socket.setBroadcast(true);
-                socket.bind(new java.net.InetSocketAddress(5009));
+                socket.bind(new java.net.InetSocketAddress(port));
                 byte[] buf = new byte[256];
-                byte[] data = new org.json.JSONObject().put("name", getPhoneName()).put("port", port).toString()
+                byte[] data = new org.json.JSONObject().put("name", getPhoneName()).put("port", port)
+                        .put("streams", new org.json.JSONArray(streams.keySet())).toString()
                         .getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                Ln.i("Discovery: UDP responder on port 5009");
+                Ln.i("Discovery: UDP responder on port " + port);
                 while (true) {
                     try {
                         java.net.DatagramPacket packet = new java.net.DatagramPacket(buf, buf.length);
