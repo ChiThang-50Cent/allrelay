@@ -1,10 +1,13 @@
 # Changelog
 
-## Unreleased
+## 2026-12-25 — v0.2.28
 
 ### Fixed
 - After the PC restarts, a phone which was not used for a while is found by the first search in most cases, instead of after up to a minute. A search takes up to 15 seconds when no phone replies.
 - A search no longer skips some phones of the network. About one phone in eight could be skipped, even when it was awake.
+
+### Packaging
+- Debian and Android versions advanced to `0.2.28` with Android `versionCode` 13.
 
 ## 2026-12-23 — v0.2.27
 
