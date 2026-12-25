@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- After the PC restarts, a phone which was not used for a while is found by the first search in most cases, instead of after up to a minute. A search takes up to 15 seconds when no phone replies.
+- A search no longer skips some phones of the network. About one phone in eight could be skipped, even when it was awake.
+
 ## 2026-12-23 — v0.2.27
 
 **Update both the Ubuntu package and the Android app, then restart AllRelay on the phone.** This version cannot connect to the previous ones.

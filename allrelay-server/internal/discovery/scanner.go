@@ -2,7 +2,7 @@
 //
 // Strategy: quick unicast scan of local subnet.
 // Broadcast is unreliable (many Wi-Fi routers block client-to-client broadcast).
-// Unicast to each IP in the /24 subnet takes ~2-3 seconds and always works.
+// Each host of the subnet is queried once per second until a phone replies.
 package discovery
 
 import (
@@ -11,21 +11,33 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
-	"syscall"
+	"sync/atomic"
 	"time"
 )
 
 const (
-	beaconPort  = 5000
-	queryStr    = `{"query":"allrelay"}`
-	scanTimeout = 3 * time.Second
-	// retransmitCadence spreads query packets across the scan window to beat
-	// Wi-Fi power-save / doze drops. First packet at t=0, then at 300ms and 800ms.
-	retransmitDelays = 3
+	beaconPort = 5000
+	queryStr   = `{"query":"allrelay"}`
+
+	// Most ARP requests for an idle phone get no answer. The kernel sends at most
+	// one per second and per host, and only while a query waits for the answer. In
+	// 37 measures, it took up to 40 seconds, but less than 15 in 31 of them.
+	queryInterval = time.Second
+	minScanTime   = 3 * time.Second // several phones may reply
+	maxScanTime   = 15 * time.Second
+
+	// batchSize is how many hosts share one socket. The kernel charges about
+	// 960 bytes to the socket's send buffer for each query that waits for ARP,
+	// and writes block once the buffer is full. At most 4 queries per host wait at
+	// once, and those of 48 hosts (184320 bytes) fit in the default Linux buffer
+	// (212992 bytes).
+	batchSize = 48
 )
 
 // Phone represents a discovered AllRelay phone.
@@ -41,55 +53,16 @@ type Beacon struct {
 	Port int    `json:"port"`
 }
 
-// Scanner discovers phones via unicast UDP scan.
-type Scanner struct {
-	mu     sync.RWMutex
-	phones map[string]Phone
-}
-
-// NewScanner creates a new scanner.
-func NewScanner() *Scanner {
-	return &Scanner{phones: make(map[string]Phone)}
-}
-
-// Scan finds phones on the local network via unicast probing.
-// Returns discovered phones within ~scanTimeout. On configuration errors
-// (no usable subnet, cannot bind socket) it returns an error so callers
-// can surface it instead of serving stale cached results.
-func (s *Scanner) Scan() ([]Phone, error) {
-	// Reset cache every scan so a failed scan never returns stale phones.
-	s.mu.Lock()
-	s.phones = make(map[string]Phone)
-	s.mu.Unlock()
-
+// Scan finds phones on the local network via unicast probing. It returns between
+// minScanTime and maxScanTime, as soon as a phone has replied. It fails on
+// configuration errors (no usable subnet, cannot bind socket), and with the
+// context error once ctx is done.
+func Scan(ctx context.Context) ([]Phone, error) {
 	subnet, localIP := detectSubnet()
 	if subnet == nil {
 		slog.Warn("discovery: cannot detect local subnet")
 		return nil, errors.New("cannot detect local subnet")
 	}
-
-	// Bind an ephemeral port (:0) with SO_REUSEADDR. We used to bind
-	// beaconPort which collides with whatever else holds that port
-	// (another scan-in-progress, a locally running phone responder, scrcpy
-	// server on the host, etc.), causing the 2nd+ Scan to silently fall
-	// back to an empty cache — the "must retry several times" symptom.
-	// The phone replies to the source port of our query, which Go assigns
-	// automatically, so we do not need to listen on beaconPort.
-	lc := net.ListenConfig{Control: setReuseAddr}
-	conn, err := lc.ListenPacket(context.Background(), "udp4", "0.0.0.0:0")
-	if err != nil {
-		slog.Warn("discovery: cannot open UDP socket", "error", err)
-		return nil, fmt.Errorf("cannot open UDP socket: %w", err)
-	}
-	defer conn.Close()
-	udpConn, ok := conn.(*net.UDPConn)
-	if !ok {
-		return nil, errors.New("opened socket is not a UDP connection")
-	}
-
-	query := []byte(queryStr)
-	results := make(chan Phone, 256)
-	var wg sync.WaitGroup
 
 	// Use the real subnet mask (not a hardcoded /24) so /16, /8, VPN and
 	// Docker networks are scanned correctly. Fall back to /24 only when the
@@ -103,7 +76,7 @@ func (s *Scanner) Scan() ([]Phone, error) {
 		mask = net.CIDRMask(24, 32)
 		ones = 24
 	}
-	// Guard against huge /8 networks that would spawn 16M goroutines.
+	// Guard against huge /8 networks with 16M hosts.
 	if ones < 16 {
 		slog.Warn("discovery: subnet suspiciously broad, clamping to /16", "mask", mask.String())
 		mask = net.CIDRMask(16, 32)
@@ -117,45 +90,132 @@ func (s *Scanner) Scan() ([]Phone, error) {
 		hostCount = 65534
 	}
 
-	start := time.Now()
+	var targets []net.IP
 	for i := 1; i <= hostCount+1; i++ {
 		ip := incIP(baseIP, uint32(i))
 		if ip.Equal(localIP) {
 			continue // skip self
 		}
-
-		wg.Add(1)
-		go func(target net.IP) {
-			defer wg.Done()
-			queryAddr := &net.UDPAddr{IP: target, Port: beaconPort}
-			// Spread retransmits across the scan window. UDP on Wi-Fi is lossy
-			// (power-save, doze, ARP misses), so a single burst at t=0 misses
-			// phones that were briefly unreachable. Retransmitting at 0/300/800ms
-			// keeps a fresh packet in flight while the collector is still open.
-			for _, delay := range []time.Duration{0, 300 * time.Millisecond, 800 * time.Millisecond} {
-				if delay > 0 {
-					time.Sleep(delay)
-				}
-				udpConn.WriteToUDP(query, queryAddr)
-			}
-		}(ip)
+		targets = append(targets, ip)
 	}
 
-	// Close results channel once all senders are done so the collector loop
-	// can drain remaining replies then exit on the read deadline.
-	go func() {
-		wg.Wait()
-		close(results)
-	}()
+	start := time.Now()
+	phones, err := scan(ctx, targets, beaconPort)
+	if err != nil {
+		return nil, err
+	}
 
-	// Collect responses until the deadline elapses (or the channel closes).
-	buf := make([]byte, 512)
-	deadline := time.Now().Add(scanTimeout)
-	udpConn.SetReadDeadline(deadline)
-	for {
-		n, remote, err := udpConn.ReadFromUDP(buf)
+	slog.Info("discovery: scan complete",
+		"found", len(phones),
+		"subnet", subnet.String(),
+		"mask", mask.String(),
+		"hosts", hostCount,
+		"took", time.Since(start).Round(time.Millisecond))
+
+	return phones, nil
+}
+
+// scan queries the targets on the given port, and returns the phones which replied.
+func scan(ctx context.Context, targets []net.IP, port int) ([]Phone, error) {
+	if len(targets) == 0 {
+		return []Phone{}, nil
+	}
+
+	scanCtx, stop := context.WithTimeout(ctx, maxScanTime)
+	defer stop()
+	var (
+		wg      sync.WaitGroup
+		conns   []*net.UDPConn
+		openErr error
+		skipped int          // hosts without a socket
+		unsent  atomic.Int64 // queries that never left, so hosts may be missed
+	)
+	replies := make(chan Phone)
+	for batch := range slices.Chunk(targets, batchSize) {
+		// Use an ephemeral port: the phone replies to the source port of the
+		// query, and beaconPort may be taken by something else on this host.
+		conn, err := net.ListenUDP("udp4", nil)
 		if err != nil {
-			break // timeout or socket error
+			openErr = err
+			skipped += len(batch)
+			continue
+		}
+		conns = append(conns, conn)
+
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			unsent.Add(sendQueries(scanCtx, conn, batch, port))
+		}()
+		go func() {
+			defer wg.Done()
+			collect(scanCtx, conn, replies)
+		}()
+	}
+	if openErr != nil {
+		slog.Warn("discovery: cannot open UDP socket", "error", openErr, "skippedHosts", skipped)
+		if len(conns) == 0 {
+			return nil, fmt.Errorf("cannot open UDP socket: %w", openErr)
+		}
+	}
+
+	phones := make(map[string]Phone)
+	minTimer := time.After(minScanTime)
+	minElapsed := false
+	for scanCtx.Err() == nil && !(minElapsed && len(phones) > 0) {
+		select {
+		case phone := <-replies:
+			phones[phone.IP] = phone
+		case <-minTimer:
+			minElapsed = true
+		case <-scanCtx.Done():
+		}
+	}
+
+	stop()
+	for _, conn := range conns {
+		conn.Close() // unblocks the goroutines
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if n := unsent.Load(); n > 0 {
+		slog.Warn("discovery: some queries were not sent", "unsent", n)
+	}
+	return slices.AppendSeq(make([]Phone, 0, len(phones)), maps.Values(phones)), nil
+}
+
+// sendQueries queries every host once per queryInterval until ctx is done. It
+// returns how many queries could not be sent.
+func sendQueries(ctx context.Context, conn *net.UDPConn, hosts []net.IP, port int) (unsent int64) {
+	query := []byte(queryStr)
+	ticker := time.NewTicker(queryInterval)
+	defer ticker.Stop()
+	for {
+		for _, ip := range hosts {
+			if _, err := conn.WriteToUDP(query, &net.UDPAddr{IP: ip, Port: port}); err != nil {
+				if ctx.Err() != nil {
+					return unsent // closed by scan
+				}
+				unsent++
+			}
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return unsent
+		}
+	}
+}
+
+// collect sends the phones that reply on conn to replies, until conn is closed.
+func collect(ctx context.Context, conn *net.UDPConn, replies chan<- Phone) {
+	buf := make([]byte, 512)
+	for {
+		n, remote, err := conn.ReadFromUDP(buf)
+		if err != nil {
+			return
 		}
 		var beacon Beacon
 		if err := json.Unmarshal(buf[:n], &beacon); err != nil {
@@ -164,20 +224,12 @@ func (s *Scanner) Scan() ([]Phone, error) {
 		if beacon.Name == "" || beacon.Port == 0 {
 			continue // ignore malformed replies
 		}
-		ip := remote.IP.String()
-		s.mu.Lock()
-		s.phones[ip] = Phone{Name: beacon.Name, IP: ip, Port: beacon.Port}
-		s.mu.Unlock()
+		select {
+		case replies <- Phone{Name: beacon.Name, IP: remote.IP.String(), Port: beacon.Port}:
+		case <-ctx.Done():
+			return
+		}
 	}
-
-	slog.Info("discovery: scan complete",
-		"found", len(s.phones),
-		"subnet", subnet.String(),
-		"mask", mask.String(),
-		"hosts", hostCount,
-		"took", time.Since(start).Round(time.Millisecond))
-
-	return s.List(), nil
 }
 
 // probeWaits is how long Probe waits for a reply after each query. UDP on Wi-Fi
@@ -221,35 +273,6 @@ func probe(ctx context.Context, ip string, port int) (Phone, error) {
 		return Phone{Name: beacon.Name, IP: ip, Port: beacon.Port}, nil
 	}
 	return Phone{}, fmt.Errorf("probe %s: %w", ip, err)
-}
-
-// List returns all discovered phones.
-func (s *Scanner) List() []Phone {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	phones := make([]Phone, 0, len(s.phones))
-	for _, p := range s.phones {
-		phones = append(phones, p)
-	}
-	return phones
-}
-
-// setReuseAddr sets SO_REUSEADDR (and SO_REUSEPORT on platforms that
-// support it) so multiple scan sockets can coexist.
-func setReuseAddr(network, address string, c syscall.RawConn) error {
-	var serr error
-	err := c.Control(func(fd uintptr) {
-		serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
-		if serr != nil {
-			return
-		}
-		// SO_REUSEPORT (15) — best effort, ignored if unsupported.
-		_ = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, 15, 1)
-	})
-	if err != nil {
-		return err
-	}
-	return serr
 }
 
 // incIP returns base + n as a 4-byte IPv4.

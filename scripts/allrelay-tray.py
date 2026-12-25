@@ -33,8 +33,6 @@ except (ImportError, ValueError) as exc:
     sys.exit(1)
 
 SCAN_INTERVAL_SECONDS = 30
-SCAN_MAX_RETRIES = 3
-SCAN_RETRY_DELAY_SECONDS = 0.4
 STREAMS = (
     ("screen", "Screen"),
     ("camera", "Camera"),
@@ -67,18 +65,12 @@ class AllRelayClient:
         return self._request("/api/status")
 
     def scan(self, known_first: bool) -> list[dict[str, Any]]:
-        # Match the dashboard's three-attempt discovery flow. Wi-Fi UDP
-        # discovery can legitimately miss one complete scan window.
-        for attempt in range(SCAN_MAX_RETRIES):
-            # The server only scans the network if no known phone replies.
-            query = "?known=1" if known_first and attempt == 0 else ""
-            result = self._request("/api/phones/scan" + query, method="POST")
-            if not isinstance(result, list):
-                raise APIError("AllRelay returned an invalid phone list")
-            if result or attempt == SCAN_MAX_RETRIES - 1:
-                return result
-            time.sleep(SCAN_RETRY_DELAY_SECONDS)
-        return []
+        # The server only scans the network if no known phone replies.
+        query = "?known=1" if known_first else ""
+        result = self._request("/api/phones/scan" + query, method="POST")
+        if not isinstance(result, list):
+            raise APIError("AllRelay returned an invalid phone list")
+        return result
 
     def connect(self, phone: dict[str, Any]) -> None:
         ports = phone.get("ports") or []

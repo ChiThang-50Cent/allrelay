@@ -32,6 +32,8 @@ The PC sends `{"query":"allrelay"}` to UDP port 5000 of the addresses of its sub
 {"name": "Galaxy Z Flip3 5G", "port": 5000, "streams": [1, 2, 3, 4, 5]}
 ```
 
+The PC queries every address once per second. The search lasts at least 3 seconds, because several phones may answer. It then ends as soon as one phone has answered, and after 15 seconds at most. An idle phone needs this time. If the PC does not know its MAC address, for example after a restart, it must first send ARP requests. Most of them get no answer while the phone is idle, and Linux only sends one per second.
+
 `port` is the TCP port of the streams, and `streams` the ids of the ones offered. The Android app sends the same query to its own phone, to know whether the daemon runs with the streams allowed in its settings. The PC sends the same query to the connected phone to know whether it still responds. While no phone is connected, the tray also sends it to the phones found before, and the subnet is only scanned again if none of them answers.
 
 ## Connection

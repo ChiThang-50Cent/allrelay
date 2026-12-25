@@ -72,7 +72,6 @@ type WebServer struct {
 	currentConn      *ConnectionStatus
 	hub              *Hub
 	controller       *ServerController
-	scanner          *discovery.Scanner
 	mu               sync.RWMutex
 	httpServer       *http.Server
 	listener         net.Listener
@@ -92,10 +91,9 @@ func NewWebServer(config ServerConfig) *WebServer {
 	go hub.Run()
 
 	ws := &WebServer{
-		config:  config,
-		phones:  make(map[string]*PhoneDevice),
-		hub:     hub,
-		scanner: discovery.NewScanner(),
+		config: config,
+		phones: make(map[string]*PhoneDevice),
+		hub:    hub,
 
 		probePhone:         discovery.Probe,
 		phoneProbeInterval: phoneProbeInterval,
@@ -335,7 +333,10 @@ func (ws *WebServer) handleScanPhones(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(results) == 0 {
 		var err error
-		results, err = ws.scanner.Scan()
+		results, err = discovery.Scan(r.Context())
+		if r.Context().Err() != nil {
+			return // the client is gone
+		}
 		if err != nil {
 			slog.Warn("scan failed", "error", err)
 			http.Error(w, fmt.Sprintf("scan failed: %v", err), http.StatusInternalServerError)
